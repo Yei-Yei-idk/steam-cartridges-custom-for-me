@@ -89,10 +89,10 @@ end
 ---@return table|nil
 local function query_igdb(apicalypse_query)
   local creds = config.get_twitch_credentials()
-  if not creds then return nil end
+  if not creds then return nil, "missing_credentials" end
 
   local token = get_access_token()
-  if not token then return nil end
+  if not token then return nil, "authentication_failed" end
 
   local headers = {
     ["Client-ID"] = creds.client_id,
@@ -104,13 +104,13 @@ local function query_igdb(apicalypse_query)
   local res = http_post("https://api.igdb.com/v4/games", headers, apicalypse_query, 15)
   if not res or res.status ~= 200 or not res.body then
     logger:warn("IGDB API query failed (status " .. tostring(res and res.status) .. "): " .. tostring(res and res.body))
-    return nil
+    return nil, res and ("request_failed:" .. tostring(res.status)) or "network_error"
   end
 
   local ok, data = pcall(json.decode, res.body)
   if not ok or type(data) ~= "table" then
     logger:warn("IGDB returned invalid JSON response")
-    return nil
+    return nil, "invalid_response"
   end
 
   return data
@@ -764,18 +764,65 @@ function igdb.fetch_game_metadata(appid, raw_title, shortcut_info, extra_names)
   return igdb.to_consolidated_metadata(appid, raw_title, game)
 end
 
---- Fetch full metadata for a specific IGDB game ID
+--- Fetch full metadata for an IGDB ID, a slug:<slug> reference, a game URL, or a bare game slug.
 ---@param appid number
 ---@param igdb_id number|string
 ---@param raw_title? string
 ---@return table|nil, string|nil
 function igdb.fetch_by_id(appid, igdb_id, raw_title)
-  local id = tonumber(igdb_id)
-  if not id or id <= 0 then return nil, "invalid igdb id" end
+  local ref = tostring(igdb_id or ""):match("^%s*(.-)%s*$")
+  local labeled = ref:lower():match("^igdb%s*[:#]%s*(%d+)$")
+  local id = tonumber(labeled or ref)
+  local slug
+
+  if id and id > 0 and id == math.floor(id) then
+    id = tostring(math.floor(id))
+  else
+    local host, path = ref:match("^https?://([^/]+)(/[^?#]*)")
+    if host then
+      host = host:lower()
+      if host ~= "igdb.com" and host ~= "www.igdb.com" and host ~= "api.igdb.com" then
+        return nil, "not an IGDB game URL"
+      end
+      local segment
+      if host == "api.igdb.com" then
+        segment = path:match("^/v4/games/(%d+)/?$")
+      else
+        segment = path:match("^/games/([^/]+)")
+      end
+      if not segment then return nil, "IGDB URL must point to a game" end
+      local url_id = tonumber(segment)
+      if url_id and url_id > 0 and url_id == math.floor(url_id) then
+        id = tostring(math.floor(url_id))
+      else
+        slug = segment:gsub("%%(%x%x)", function(hex) return string.char(tonumber(hex, 16)) end):lower()
+      end
+    elseif not id then
+      slug = ref:match("^[sS][lL][uU][gG]:([%w_-]+)$") or ref
+    end
+    if not id and (not slug or not slug:match("^[a-z0-9][a-z0-9_-]*$")) then
+      return nil, "enter a positive IGDB id, game slug, or igdb.com game URL"
+    end
+  end
+
   local fields = "fields name, slug, summary, storyline, category, parent_game.name, parent_game.summary, first_release_date, platforms.name, platforms.abbreviation, involved_companies.company.name, involved_companies.developer, involved_companies.publisher, franchise.name, franchises.name, game_modes.name, genres.name, themes.name, player_perspectives.name, alternative_names.name; "
-  local query = fields .. "where id = " .. tostring(id) .. "; limit 1;"
-  local results = query_igdb(query)
-  if not results or #results == 0 then return nil, "game not found on igdb" end
+  local query = fields .. (id and ("where id = " .. id) or ('where slug = "' .. slug .. '"')) .. "; limit 1;"
+  local results, query_error = query_igdb(query)
+  if not results then
+    if query_error == "missing_credentials" then
+      return nil, "Connect IGDB first: Steam Cartridges > Settings > Metadata > Add source > IGDB."
+    elseif query_error == "authentication_failed" then
+      return nil, "IGDB could not authenticate with Twitch. Check the Client ID and Client Secret in Settings > Metadata."
+    elseif query_error == "network_error" then
+      return nil, "Could not reach IGDB. Check your connection and try again."
+    elseif query_error == "invalid_response" then
+      return nil, "IGDB returned an invalid response. Try again later."
+    end
+    local status = query_error and query_error:match("^request_failed:(%d+)$")
+    return nil, status and ("IGDB request failed (HTTP " .. status .. "). Check the IGDB connection and try again.")
+      or "Could not query IGDB. Check the IGDB connection and try again."
+  end
+  if #results == 0 then return nil, "game not found on igdb" end
   local cand = results[1]
   return igdb.to_consolidated_metadata(appid, raw_title or cand.name, cand)
 end

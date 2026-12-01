@@ -80,8 +80,8 @@ captures Steam already has. The rest is in Steam's Millennium settings under **S
   **game title** or a **regex pattern**. **Scan only these** leaves out every game it does not match.
 - **Manual Edit** (Library Analytics): every game full screen. **Show** lists any Analytics group (metadata, achievements, ignored, issues), with counts, so you can work through each group; the games missing
   Game Info, controller support or achievements, with what they miss tinted red; fill it in, link the right Steam, IGDB
-  ScreenScraper or RetroAchievements entry, mark a game as having **No achievements**, or **Ignore issues**. Your own Game Info for a
-  game always wins.
+  ScreenScraper or RetroAchievements entry, mark a game as having **No achievements**, or **Ignore issues**. IGDB linking accepts
+  a numeric game ID, a slug, or an igdb.com/games/... page URL. Your own Game Info for a game always wins.
 
 **Your artwork stays yours.** A portrait, hero, logo, wide capsule or icon you set yourself in Steam is never replaced:
 Steam Cartridges only fills the empty ones (and replaces only art it put there itself).

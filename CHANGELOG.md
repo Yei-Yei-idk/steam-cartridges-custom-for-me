@@ -7,6 +7,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 
 ## [Unreleased]
 
+### Changed
+
+- **IGDB linking accepts game references directly:** enter a numeric ID, IGDB:123, a game slug, or an igdb.com/games/... page URL.
+  Links from slugs and URLs are stored by their resolved numeric IGDB ID so refreshes keep pointing to the same game.
+
 ## [0.7.8-beta] - 2026-11-30
 
 ### Fixed

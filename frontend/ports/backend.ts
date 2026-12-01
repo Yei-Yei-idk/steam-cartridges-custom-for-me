@@ -560,7 +560,7 @@ export const backend = {
         return call<AchievementPackExplain>("AchievementPacksExplain", { appid });
     },
     /** `preview`: return the game without saving it (the user confirms first, ADR-0079). */
-    igdbLink(appid: number, igdb_id: number, title?: string, preview?: boolean) {
+    igdbLink(appid: number, igdb_id: number | string, title?: string, preview?: boolean) {
         return call<{ ok?: boolean; preview?: boolean; metadata?: GameMetadata; error?: string }>("IgdbLink", { appid, igdb_id, title, preview });
     },
     /** `preview`: return the game without saving it (the user confirms first, ADR-0079). */

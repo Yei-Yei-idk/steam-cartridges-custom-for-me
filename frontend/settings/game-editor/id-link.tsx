@@ -7,7 +7,14 @@ import type { LinkPreview } from "../context";
 import { ActionRow, ButtonRow, Card, ItemRow, TextRows } from "../components";
 import type { RunAction } from "./styles";
 
-export function IdLinkCard({
+type GameReference = number | string;
+
+function referenceLabel(id: GameReference): string {
+    if (typeof id === "number") return `#${id}`;
+    return id.startsWith("slug:") ? `slug “${id.slice(5)}”` : id;
+}
+
+export function IdLinkCard<TId extends GameReference>({
     source,
     cardId,
     statusLine,
@@ -28,16 +35,16 @@ export function IdLinkCard({
     statusLine: string;
     idLabel: string;
     idDescription: string;
-    parseId: (input: string) => number | undefined;
-    preview: (id: number) => Promise<{ game?: LinkPreview; error?: string }>;
-    link: (id: number) => Promise<{ error?: string } | void>;
+    parseId: (input: string) => TId | undefined;
+    preview: (id: TId) => Promise<{ game?: LinkPreview; error?: string }>;
+    link: (id: TId) => Promise<{ error?: string } | void>;
     busy: boolean;
     run: RunAction;
     status?: string;
 }) {
     const [input, setInput] = useState("");
     const [looking, setLooking] = useState(false);
-    const [found, setFound] = useState<{ id: number; game: LinkPreview } | undefined>();
+    const [found, setFound] = useState<{ id: TId; game: LinkPreview } | undefined>();
     const [lookError, setLookError] = useState<string | undefined>();
     const id = parseId(input);
 
@@ -81,12 +88,12 @@ export function IdLinkCard({
                 disabled={busy || looking || !id}
                 onClick={() => void lookUp()}
             />
-            {looking && <ActionRow message={`Searching ${source} for game #${id}...`} />}
+            {looking && <ActionRow message={`Searching ${source} for game ${referenceLabel(id)}...`} />}
             {lookError && <ActionRow message={lookError} />}
             {found && (
                 <>
                     <ItemRow>
-                        <Field label={found.game.title} description={[found.game.details, `${source} #${found.id}`].filter(Boolean).join(" · ")} bottomSeparator="none" />
+                        <Field label={found.game.title} description={[found.game.details, `${source} ${referenceLabel(found.id)}`].filter(Boolean).join(" · ")} bottomSeparator="none" />
                     </ItemRow>
                     <ButtonRow
                         label="Save game data"
