@@ -49,9 +49,9 @@ export interface GameEditor {
     link(appid: number, steamAppid: number, name?: string): Promise<{ error?: string }>;
     /** reject = also remember the native app as "never suggest again". */
     unlink(appid: number, reject: boolean): Promise<{ error?: string }>;
-    linkIgdb(appid: number, igdbId: number, title?: string): Promise<{ error?: string }>;
+    linkIgdb(appid: number, igdbId: number | string, title?: string): Promise<{ error?: string }>;
     /** The IGDB game of an id, not saved. */
-    previewIgdb(appid: number, igdbId: number): Promise<{ game?: LinkPreview; error?: string }>;
+    previewIgdb(appid: number, igdbId: number | string): Promise<{ game?: LinkPreview; error?: string }>;
     linkScreenscraper(appid: number, ssId: number, title?: string): Promise<{ error?: string }>;
     /** The ScreenScraper game of an id, not saved. */
     previewScreenscraper(appid: number, ssId: number): Promise<{ game?: LinkPreview; error?: string }>;
