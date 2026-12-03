@@ -13,6 +13,9 @@ import { canonicalAchievementId } from "../domain/achievement-ids.ts";
 
 /** In-game unlock polling: the pause after one check settles before the next (today's value). */
 const POLL_MS = 2000;
+/** Local achievement packs also get checked while Steam is open, even when Steam did not see the launch. */
+const PACK_SCAN_MS = 15000;
+const PACK_SCAN_START_MS = 3000;
 
 export interface AchievementsDeps {
     backend: Pick<typeof Backend, "ensureFresh" | "checkUnlocks" | "unlockAchievement" | "resetAchievements" | "resetAchievementSources" | "steamStoreGetMapping" | "getAllRecords" | "provideAchievements">;
@@ -106,6 +109,7 @@ export function createAchievements(deps: AchievementsDeps): AchievementsService 
     const sessions = new Map<ShortcutId, () => void>();
     /** Games running now: a quit while the mapping is still loading must not start a session. */
     const running = new Set<ShortcutId>();
+    let packScanScheduled = false;
 
     const current = (appid: ShortcutId) => deps.records.get(appid)?.achievements;
 
@@ -252,6 +256,32 @@ export function createAchievements(deps: AchievementsDeps): AchievementsService 
         return count;
     }
 
+    /**
+     * Packs read local unlock files. Usually the Steam launch observer polls them while a shortcut runs, but that
+     * lifecycle event is absent when a user starts the game's executable directly. Scan loaded pack records in the
+     * background so a newly written flag is still announced promptly while the plugin is active.
+     */
+    function schedulePackScan(delayMs = PACK_SCAN_MS): void {
+        if (packScanScheduled) return;
+        packScanScheduled = true;
+        timers.setTimeout(() => {
+            packScanScheduled = false;
+            const work: Promise<number>[] = [];
+            if (deps.observerEnabled()) {
+                for (const record of deps.records.all()) {
+                    const part = record.achievements;
+                    if (part?.status !== "ok" || part.source !== "pack") continue;
+                    if (running.has(record.appid) || sessions.has(record.appid) || isSynced(record.appid)) continue;
+                    work.push(checkNow(record.appid, {
+                        native: record.identity?.data?.native?.appid ?? 0,
+                        title: record.title,
+                    }));
+                }
+            }
+            void Promise.all(work).finally(() => schedulePackScan());
+        }, delayMs);
+    }
+
     async function checkOnce(appid: ShortcutId, opts: { native?: number; title?: string; final?: boolean } = {}): Promise<{ count: number; pollMs?: number }> {
         try {
             const native = opts.native ?? (await resolveNative(appid));
@@ -306,6 +336,8 @@ export function createAchievements(deps: AchievementsDeps): AchievementsService 
 
     return {
         install() {
+            logger.info(`Starting local achievement-pack scan (${PACK_SCAN_MS} ms interval).`);
+            schedulePackScan(PACK_SCAN_START_MS);
             deps.bus.on("shortcut.launched", ({ appid, name }) => {
                 if (!deps.observerEnabled()) return;
                 if (isSynced(appid)) return; // the extension pushes its unlocks (ADR-0067); its overlay notified
