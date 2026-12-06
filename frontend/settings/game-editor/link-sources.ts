@@ -6,7 +6,7 @@
 import { asList } from "../../kernel/lists";
 import { backend, type AchievementPackInfo, type StoreCandidate } from "../../ports/backend";
 import type { PanelContext } from "../context";
-import { hashLine, igdbId, ssId, steamChoice, steamQuery, type LinkSource } from "./link-wizard-state";
+import { hashLine, igdbReference, ssId, steamChoice, steamQuery, type LinkSource } from "./link-wizard-state";
 import { backend as storeBackend } from "../../third-party/backend";
 import { pushGame } from "../../third-party/push";
 import { pushLinked } from "../../third-party/live-unlocks";
@@ -45,21 +45,21 @@ export function gameDataSources(appid: number, editor: PanelContext["editor"], s
     const igdb: LinkSource = {
         id: "igdb",
         name: "IGDB",
-        fields: [{ label: "IGDB game id", description: "The id on the game's igdb.com page" }],
+        fields: [{ label: "IGDB game ID, slug or link", description: "Enter a numeric ID, a game slug or its igdb.com/games/… address" }],
         parse: (v) => {
-            const id = igdbId(v[0] ?? "");
-            return id !== undefined ? String(id) : undefined;
+            const reference = igdbReference(v[0] ?? "");
+            return reference === undefined ? undefined : String(reference);
         },
         async find(query) {
-            const res = await editor.previewIgdb(appid, Number(query));
+            const res = await editor.previewIgdb(appid, query);
             if (res.error || !res.game) return { choices: [], error: res.error ?? "IGDB did not return a game." };
             return {
                 choices: [{ key: query, label: res.game.title, details: res.game.details }],
             };
         },
         async save(choice) {
-            const res = await editor.linkIgdb(appid, Number(choice.key), choice.label);
-            return res.error ? { error: res.error } : { message: `Linked to IGDB game #${choice.key} (${choice.label}).` };
+            const res = await editor.linkIgdb(appid, choice.key, choice.label);
+            return res.error ? { error: res.error } : { message: `Linked to ${choice.label} on IGDB.` };
         },
     };
 

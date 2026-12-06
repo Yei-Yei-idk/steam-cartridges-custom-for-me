@@ -13,6 +13,8 @@ import { canonicalAchievementId } from "../domain/achievement-ids.ts";
 
 /** In-game unlock polling: the pause after one check settles before the next (today's value). */
 const POLL_MS = 2000;
+/** Recheck local pack files when no shortcut session is tracking them. */
+const PACK_SCAN_MS = 15000;
 
 export interface AchievementsDeps {
     backend: Pick<typeof Backend, "ensureFresh" | "checkUnlocks" | "unlockAchievement" | "resetAchievements" | "resetAchievementSources" | "steamStoreGetMapping" | "getAllRecords" | "provideAchievements" | "listRaritySets" | "setAchievementRarity">;
@@ -256,10 +258,28 @@ export function createAchievements(deps: AchievementsDeps): AchievementsService 
         return count;
     }
 
-    async function checkOnce(appid: ShortcutId, opts: { native?: number; title?: string; final?: boolean } = {}): Promise<{ count: number; pollMs?: number }> {
+    async function scanLocalPacks(): Promise<void> {
+        if (!deps.observerEnabled()) return;
+        for (const { appid, achievements: part, title } of deps.records.all()) {
+            if (part?.status !== "ok" || part.source !== "pack" || !part.data) continue;
+            if (running.has(appid) || sessions.has(appid) || isSynced(appid)) continue;
+            if (Object.keys(part.data.unlocks).length >= part.data.schema.achievements.length) continue;
+            await checkOnce(appid, { native: 0, title, lane: "background" });
+        }
+    }
+
+    function schedulePackScan(): void {
+        timers.setTimeout(() => {
+            void scanLocalPacks()
+                .catch((e) => logger.warn("Local achievement pack scan failed:", e))
+                .finally(schedulePackScan);
+        }, PACK_SCAN_MS);
+    }
+
+    async function checkOnce(appid: ShortcutId, opts: { native?: number; title?: string; final?: boolean; lane?: Lane } = {}): Promise<{ count: number; pollMs?: number }> {
         try {
             const native = opts.native ?? (await resolveNative(appid));
-            const res = await deps.backend.checkUnlocks(appid, native, opts.title ?? deps.titleOf(appid), { lane: "normal", final: opts.final });
+            const res = await deps.backend.checkUnlocks(appid, native, opts.title ?? deps.titleOf(appid), { lane: opts.lane ?? "normal", final: opts.final });
             const pollMs = typeof res?.poll_ms === "number" && res.poll_ms >= 100 && res.poll_ms <= 60000 ? Math.floor(res.poll_ms) : undefined;
             const fresh = asList<NewUnlock>(res?.new_unlocks).filter((u) => u && typeof u.id === "string");
 
@@ -310,6 +330,7 @@ export function createAchievements(deps: AchievementsDeps): AchievementsService 
 
     return {
         install() {
+            schedulePackScan();
             deps.bus.on("shortcut.launched", ({ appid, name }) => {
                 if (!deps.observerEnabled()) return;
                 if (isSynced(appid)) return; // the extension pushes its unlocks (ADR-0067); its overlay notified
