@@ -668,7 +668,8 @@ function M.link_igdb(s_appid, igdb_id, title, preview)
     return { error = err or "could not fetch IGDB metadata" }
   end
   if preview then return { ok = true, preview = true, metadata = meta } end
-  meta.linked, meta.custom_override = { source = "igdb", id = tonumber(igdb_id) }, false
+  -- A slug or URL resolves to the numeric ID used to refresh this link.
+  meta.linked, meta.custom_override = { source = "igdb", id = tonumber(meta.igdb_id) }, false
   metadata_db.set(s_appid, meta, true)
   require("fresh_policy").touch(s_appid, "metadata", now_ms())
   return { ok = true, metadata = meta }
