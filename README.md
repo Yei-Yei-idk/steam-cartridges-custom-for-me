@@ -14,6 +14,7 @@ own components, on the desktop **and** in Big Picture.
   Post-Game Summary and Recordings and Screenshots built from the captures Steam already took.
 - **Game Info from the best source available:** a Steam Store match first, then IGDB or ScreenScraper, and your own
   edits always win. Edit any game by hand with Manual Edit.
+  IGDB links accept a numeric ID, a game slug or an igdb.com/games/… URL.
 - **Artwork:** a Steam match brings the native portrait, hero, logo and wide art; games without one get artwork and a
   proper library icon from SteamGridDB.
 - **Your store games in Steam:** the games Xbox, GOG, Ubisoft Connect, Battle.net and the EA app

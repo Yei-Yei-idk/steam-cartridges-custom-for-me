@@ -111,11 +111,32 @@ export function timeoutText(ms: number): string {
     return `did not answer in ${secs} s; check your connection and press Retry`;
 }
 
-/** A bare positive integer, else undefined. */
-export function igdbId(input: string): number | undefined {
+/** A positive IGDB ID or a game slug taken from an IGDB URL. */
+export function igdbReference(input: string): number | string | undefined {
     const cleaned = input.trim();
-    const num = parseInt(cleaned, 10);
-    return !isNaN(num) && num > 0 && String(num) === cleaned ? num : undefined;
+    const numeric = (value: string): number | undefined => {
+        if (!/^\d+$/.test(value)) return undefined;
+        const id = Number(value);
+        return Number.isSafeInteger(id) && id > 0 ? id : undefined;
+    };
+
+    const labeledId = cleaned.match(/^igdb(?:\s+game)?(?:\s+id)?\s*[:#]\s*(\d+)$/i)?.[1];
+    const id = numeric(labeledId ?? cleaned);
+    if (/^\d+$/.test(labeledId ?? cleaned)) return id;
+
+    const apiId = cleaned.match(/^(?:https?:\/\/)?api\.igdb\.com\/v4\/games\/(\d+)(?:[/?#].*)?$/i)?.[1];
+    if (apiId !== undefined) return numeric(apiId);
+
+    const pageSlug = cleaned.match(/^(?:https?:\/\/)?(?:www\.)?igdb\.com\/games\/([^/?#]+)(?:[/?#].*)?$/i)?.[1];
+    if (pageSlug !== undefined && /^\d+$/.test(pageSlug)) return numeric(pageSlug);
+    const rawSlug = pageSlug ?? cleaned.replace(/^slug:/i, "");
+    let slug: string;
+    try {
+        slug = decodeURIComponent(rawSlug).toLowerCase();
+    } catch {
+        return undefined;
+    }
+    return /^[a-z0-9][a-z0-9_-]*$/.test(slug) ? `slug:${slug}` : undefined;
 }
 
 /** A bare positive integer, or the id in a screenscraper.fr game page address (`gameid=1234`), else undefined. */

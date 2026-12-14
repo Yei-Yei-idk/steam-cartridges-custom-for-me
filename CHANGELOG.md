@@ -7,6 +7,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 
 ## [Unreleased]
 
+### Local customizations
+
+- IGDB links accept numeric IDs, game slugs and game URLs. Refreshes use the resolved numeric ID.
+- While Steam is open, local achievement packs are also checked every 15 seconds outside detected game sessions.
+
 ## [0.8.5-beta] - 2026-12-09
 
 ### Added
