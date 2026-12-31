@@ -4,9 +4,26 @@
 // refresh touches it) and here per game for the play bar (surfaces/game-info shows them in Steam's own stats).
 // Pure orchestration with injected dependencies; tests drive it with fakes.
 import type { PlaytimeEntry } from "../kernel/record";
+import { toUnsigned } from "../kernel/appid.ts";
+
+/** Normalize a shortcut appid (CEF/Steam can hand signed negative 32-bit ids) so Desktop and Big Picture hit the same key. */
+function normId(appid: number): number {
+    return toUnsigned(appid) ?? appid;
+}
 
 /** How often a running game's session is saved. */
 export const CHECKPOINT_MS = 5 * 60 * 1000;
+
+export interface SteamLocalPlaytime {
+    minutes: number;
+    two_weeks: number;
+}
+
+export interface OverviewPlaytime {
+    minutes: number;
+    two_weeks: number;
+    last_played: number;
+}
 
 export interface PlaytimeDeps {
     /** Track Playtime is on (the setting, and the feature's kill switch). */
@@ -15,20 +32,26 @@ export interface PlaytimeDeps {
     now(): number;
     every(ms: number, fn: () => void): () => void;
     load(): Promise<Record<string, PlaytimeEntry> | undefined>;
+    /** Steam's localconfig.vdf shortcut playtimes (read-only; optional for tests). */
+    loadSteam?(): Promise<Record<string, SteamLocalPlaytime> | undefined>;
     record(appid: number, started: number, ended: number): Promise<PlaytimeEntry | undefined>;
     set(appid: number, minutes: number): Promise<PlaytimeEntry | undefined>;
     seed(items: { appid: number; minutes: number; last_played: number; source: string }[]): Promise<number>;
     /** Steam's own count per shortcut, and the names (sensors/playtime). */
     steamCounts(): { appid: number; name: string; minutes: number; lastPlayed: number }[];
-    /** A game's total changed: the play bar re-renders. */
+    /** A game's total changed: the play bar and library-home re-render. */
     changed(appid: number): void;
     log(message: string): void;
 }
 
 export interface Playtime {
+    /** Read playtime.json and localconfig.vdf once (read-only, safe at boot before stores settle). */
+    preload(): Promise<void>;
     /** Load the totals and seed the games Steam has a count for that we do not (call once Steam's stores are up). */
     start(): Promise<void>;
     of(appid: number): PlaytimeEntry | undefined;
+    /** Playtime for AppOverview (Big Picture Home, Desktop Library Home/grid): tracked when on, else Steam's localconfig.vdf. */
+    overviewOf(appid: number): OverviewPlaytime | undefined;
     launched(appid: number): void;
     quit(appid: number): Promise<void>;
     /** Set a game's total by hand (Properties > Cartridge). */
@@ -50,14 +73,16 @@ export interface Playtime {
 
 export function createPlaytime(d: PlaytimeDeps): Playtime {
     const totals = new Map<number, PlaytimeEntry>();
+    const steamLocal = new Map<number, SteamLocalPlaytime>();
     /** Running games: appid -> session start (unix seconds). */
     const sessions = new Map<number, number>();
     let stopCheckpoint: (() => void) | undefined;
 
     function put(appid: number, e: PlaytimeEntry | undefined): void {
         if (!e) return;
-        totals.set(appid, e);
-        d.changed(appid);
+        const id = normId(appid);
+        totals.set(id, e);
+        d.changed(id);
     }
 
     async function save(appid: number, started: number): Promise<void> {
@@ -83,20 +108,54 @@ export function createPlaytime(d: PlaytimeDeps): Playtime {
     const gaveUp = new Set<number>();
 
     async function reload(): Promise<void> {
-        const all = (await d.load()) ?? {};
+        const all = await d.load();
+        const steam = d.loadSteam ? await d.loadSteam() : undefined;
         loaded = true;
-        totals.clear();
-        for (const [k, e] of Object.entries(all)) if (e) totals.set(Number(k), e);
+        // Only replace totals when the backend answered: a failed/empty transient read must never wipe loaded totals and flicker to Steam's count.
+        if (all !== undefined) {
+            totals.clear();
+            for (const [k, e] of Object.entries(all)) {
+                const id = normId(Number(k));
+                if (e && Number.isFinite(id)) totals.set(id, e);
+            }
+        }
+        if (steam) {
+            steamLocal.clear();
+            for (const [k, s] of Object.entries(steam)) {
+                const id = normId(Number(k));
+                const rawM = Number(s?.minutes);
+                const rawW = Number(s?.two_weeks);
+                const m = Number.isFinite(rawM) && rawM > 0 ? Math.floor(rawM) : 0;
+                const w = Number.isFinite(rawW) && rawW > 0 ? Math.floor(rawW) : 0;
+                if (m > 0 && Number.isFinite(id)) steamLocal.set(id, { minutes: m, two_weeks: w });
+            }
+        }
     }
 
     return {
+        async preload() {
+            await reload();
+        },
         async start() {
             await reload();
-            // Steam's own count seeds a game we do not track yet: turning tracking on never shows less than Steam did.
-            const seeds = d
-                .steamCounts()
-                .filter((s) => s.minutes > 0 && !totals.has(s.appid))
-                .map((s) => ({ appid: s.appid, minutes: s.minutes, last_played: s.lastPlayed, source: "steam" }));
+            // Steam's own count (live stores + localconfig.vdf) seeds a game we do not track yet: turning tracking on never shows less than Steam did.
+            const byId = new Map<number, { minutes: number; last_played: number }>();
+            for (const [appid, s] of steamLocal) {
+                if (s.minutes > 0) byId.set(appid, { minutes: s.minutes, last_played: 0 });
+            }
+            for (const s of d.steamCounts()) {
+                if (s.minutes <= 0 && s.lastPlayed <= 0) continue;
+                const prev = byId.get(s.appid);
+                const minutes = Math.max(prev?.minutes ?? 0, s.minutes);
+                const last_played = Math.max(prev?.last_played ?? 0, s.lastPlayed);
+                if (minutes > 0) byId.set(s.appid, { minutes, last_played });
+            }
+            const seeds: { appid: number; minutes: number; last_played: number; source: string }[] = [];
+            for (const [appid, v] of byId) {
+                if (v.minutes > 0 && !totals.has(appid)) {
+                    seeds.push({ appid, minutes: v.minutes, last_played: v.last_played, source: "steam" });
+                }
+            }
             if (seeds.length) {
                 const added = await d.seed(seeds);
                 if (added) {
@@ -104,54 +163,77 @@ export function createPlaytime(d: PlaytimeDeps): Playtime {
                     await reload();
                 }
             }
-            for (const appid of totals.keys()) d.changed(appid);
+            const notify = new Set<number>([...totals.keys(), ...steamLocal.keys()]);
+            for (const appid of notify) d.changed(appid);
         },
-        of: (appid) => (d.enabled() ? totals.get(appid) : undefined),
+        of: (appid) => (d.enabled() ? totals.get(normId(appid)) : undefined),
+        overviewOf(appid) {
+            const id = normId(appid);
+            const s = steamLocal.get(id);
+            if (d.enabled()) {
+                const e = totals.get(id);
+                if (e) {
+                    const twoWeeks =
+                        e.two_weeks > 0
+                            ? e.two_weeks
+                            : s && (e.source === "steam" || e.minutes === s.minutes)
+                              ? Math.min(e.minutes, s.two_weeks)
+                              : 0;
+                    return { minutes: e.minutes, two_weeks: twoWeeks, last_played: e.last_played };
+                }
+            }
+            if (s && s.minutes > 0) return { minutes: s.minutes, two_weeks: s.two_weeks, last_played: 0 };
+            return undefined;
+        },
         launched(appid) {
-            if (!d.enabled() || sessions.has(appid)) return;
-            sessions.set(appid, d.now());
+            const id = normId(appid);
+            if (!d.enabled() || sessions.has(id)) return;
+            sessions.set(id, d.now());
             ensureCheckpoint();
         },
         async quit(appid) {
-            const started = sessions.get(appid);
+            const id = normId(appid);
+            const started = sessions.get(id);
             if (started === undefined) return;
-            sessions.delete(appid);
+            sessions.delete(id);
             ensureCheckpoint();
-            await save(appid, started);
+            await save(id, started);
         },
         async setMinutes(appid, minutes) {
-            const e = await d.set(appid, Math.max(0, Math.round(minutes)));
-            put(appid, e);
+            const id = normId(appid);
+            const e = await d.set(id, Math.max(0, Math.round(minutes)));
+            put(id, e);
             return e;
         },
         adopt(appid, steam) {
+            const id = normId(appid);
             if (!d.enabled() || !loaded) return Promise.resolve(undefined);
-            const have = totals.get(appid);
+            const have = totals.get(id);
             if (have) return Promise.resolve(have);
-            const inflight = adopting.get(appid);
+            const inflight = adopting.get(id);
             if (inflight) return inflight;
-            if (gaveUp.has(appid)) return Promise.resolve(undefined);
-            const fromSensor = d.steamCounts().find((s) => s.appid === appid);
+            if (gaveUp.has(id)) return Promise.resolve(undefined);
+            const fromSensor = d.steamCounts().find((s) => normId(s.appid) === id);
             const minutes = Math.round(steam?.minutes ?? fromSensor?.minutes ?? 0);
             const last = steam?.last_played ?? fromSensor?.lastPlayed ?? 0;
             if (!(minutes > 0)) return Promise.resolve(undefined);
             const job = (async () => {
                 try {
-                    const added = await d.seed([{ appid, minutes, last_played: last, source: "steam" }]);
+                    const added = await d.seed([{ appid: id, minutes, last_played: last, source: "steam" }]);
                     await reload();
                     if (added) d.log(`playtime: seeded 1 game from Steam's own count once its page loaded`);
-                    const entry = totals.get(appid);
-                    if (!entry) gaveUp.add(appid);
-                    else d.changed(appid);
+                    const entry = totals.get(id);
+                    if (!entry) gaveUp.add(id);
+                    else d.changed(id);
                     return entry;
                 } catch (err) {
-                    gaveUp.add(appid);
+                    gaveUp.add(id);
                     throw err;
                 } finally {
-                    adopting.delete(appid);
+                    adopting.delete(id);
                 }
             })();
-            adopting.set(appid, job);
+            adopting.set(id, job);
             return job;
         },
         async importByName(games) {

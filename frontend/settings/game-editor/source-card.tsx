@@ -8,7 +8,7 @@ import { DialogButton, Dropdown, Field } from "@steambrew/client";
 import { ActionRow, ButtonRow, Card, ItemRow } from "../components";
 import { usePanelContext, type EditorSnapshot } from "../context";
 import { gameDataSources } from "./link-sources";
-import { LINKABLE_STORES, dropdownStores } from "./store-link";
+import { LINKABLE_STORES, dropdownStores, storeHasMetadata } from "./store-link";
 import { useSetting } from "../settings";
 import { tint } from "./styles";
 import { backend as storeBackend } from "../../third-party/backend";
@@ -24,6 +24,7 @@ function currentSourceId(snapshot: EditorSnapshot, storeLink?: StoreLink): strin
     if (storeLink) return `store:${storeLink.kind}`;
     if (snapshot.metadata.igdb_id) return "igdb";
     if (snapshot.metadata.ss_id) return "screenscraper";
+    if (snapshot.metadata.vndb_id) return "vndb";
     return "steam";
 }
 
@@ -36,6 +37,9 @@ function sourceStatusLine(snapshot: EditorSnapshot): string {
     }
     if (snapshot.metadata.ss_id) {
         return `Game Info from ScreenScraper game #${snapshot.metadata.ss_id}${snapshot.metadata.matched_title ? ` (${snapshot.metadata.matched_title})` : ""}`;
+    }
+    if (snapshot.metadata.vndb_id) {
+        return `Linked to VNDB v${snapshot.metadata.vndb_id}${snapshot.metadata.matched_title ? ` (${snapshot.metadata.matched_title})` : ""}`;
     }
     return "Not linked to a source.";
 }
@@ -68,7 +72,7 @@ export function SourceCard({
 
     useEffect(() => {
         setChosenId(currentSourceId(snapshot, storeLink));
-    }, [snapshot.appid, snapshot.link?.steam_appid, snapshot.metadata.igdb_id, snapshot.metadata.ss_id, storeLink?.kind, storeLink?.key]);
+    }, [snapshot.appid, snapshot.link?.steam_appid, snapshot.metadata.igdb_id, snapshot.metadata.ss_id, snapshot.metadata.vndb_id, storeLink?.kind, storeLink?.key]);
 
     const unlinkStore = () =>
         run(async () => {
@@ -102,7 +106,7 @@ export function SourceCard({
                     description={
                         sourceStatusLine(snapshot) +
                         (storeLink
-                            ? ` ${LINKABLE_STORES[storeLink.kind] ?? storeLink.kind} game linked${storeLink.by === "user" ? " by you" : " (it starts the same game)"}: its Game Info, art and achievements are used.`
+                            ? ` ${LINKABLE_STORES[storeLink.kind] ?? storeLink.kind} game linked${storeLink.by === "user" ? " by you" : " (it starts the same game)"}: ${storeHasMetadata(storeLink.kind) ? "its Game Info, art and achievements are used." : "store link saved (for Game Info and artwork, link Steam, IGDB or ScreenScraper)."}`
                             : "")
                     }
                     bottomSeparator="none"

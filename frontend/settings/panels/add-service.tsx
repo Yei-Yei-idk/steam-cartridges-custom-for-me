@@ -7,6 +7,7 @@ import { usePanelContext, type AccountCheck } from "../context";
 import { ActionRow, Blocks, BUTTON_STYLE, CredentialsNote, FullWidthRows, TextRows, WindowFrame } from "../components";
 import { backend } from "../../ports/backend";
 import { openExophaseDialog, openGogDialog, openUbisoftDialog, openXboxDialog } from "../../third-party/dialogs";
+import { EXOPHASE_ENABLED } from "../../third-party/exophase-switch";
 import { exophaseConnected, storeSignedIn } from "../../third-party/live-unlocks";
 import { storesChanged } from "../../third-party/push";
 import { gogSignIn } from "../../third-party/store-login";
@@ -19,6 +20,7 @@ export type AddableId =
     | "steam_store"
     | "screenscraper"
     | "igdb"
+    | "vndb"
     | "steamgriddb"
     | "retroachievements"
     | "console_emulators"
@@ -43,13 +45,14 @@ export interface Addable {
 function localStore(launcher: string, more: string): string {
     return `Adds the games ${launcher} installed on this PC to your library, each with its name and ready to launch. Library Setup then fills in Game Info and artwork from your other sources${more}. No sign-in needed.`;
 }
-const SIGN_IN_OR_EXOPHASE = "; achievements: sign in under Achievements, or add Exophase";
+const SIGN_IN_OR_EXOPHASE = EXOPHASE_ENABLED ? "; achievements: sign in under Achievements, or add Exophase" : "; achievements: sign in under Achievements";
 
 /** What each service brings, shown under the dropdown. The Steam mirror needs no key, so it is the first of the list. */
 export const DESCRIPTIONS: Record<AddableId, string> = {
     steam_store: "Steam's own info for a non-Steam game that has a Steam counterpart. No key needed.",
     screenscraper: "Game Info, screenshots, artwork and manuals for retro games. Sign in with your screenscraper.fr account.",
     igdb: "Game Info, trailers and artwork. Needs a Twitch developer app's Client ID and Secret.",
+    vndb: "Game Info, covers, screenshots and tags for visual novels from VNDB.org. Auto-detects PC VN engines; link any other game from Properties > Cartridge. No API key needed.",
     steamgriddb: "Fills empty artwork slots of games with no Steam match; art you set is never replaced. Get a free key in your SteamGridDB profile preferences.",
     retroachievements: "Your RetroAchievements unlocks. Sign in with your username and Web API key.",
     native_ports: "Native PC ports that write their own trophy files: Bloodborne PC and Dusklight. Nothing to set up.",
@@ -61,8 +64,8 @@ export const DESCRIPTIONS: Record<AddableId, string> = {
     xbox_games: localStore("the Xbox app", "; the Microsoft Store gives Game Info and artwork too" + SIGN_IN_OR_EXOPHASE),
     gog_games: localStore("GOG Galaxy", SIGN_IN_OR_EXOPHASE),
     ubisoft_games: localStore("Ubisoft Connect", SIGN_IN_OR_EXOPHASE),
-    battlenet: localStore("Battle.net", "; achievements come through Exophase"),
-    ea: localStore("the EA app", "; achievements come through Exophase"),
+    battlenet: localStore("Battle.net", EXOPHASE_ENABLED ? "; achievements come through Exophase" : ""),
+    ea: localStore("the EA app", EXOPHASE_ENABLED ? "; achievements come through Exophase" : ""),
 };
 
 /** The stores' game sources, in the Game sources list (ADR-0127): adding one turns its auto-add on. */
@@ -134,6 +137,10 @@ export function AddServiceWindow({ title, options, onAdded, closeModal }: { titl
         if (selected === "steam_store") {
             setServices({ ...services, steamStoreEnabled: true });
             return done("Steam Store Mirror added");
+        }
+        if (selected === "vndb") {
+            setServices({ ...services, vndbEnabled: true });
+            return done("VNDB added");
         }
         if (selected === "console_emulators") {
             setServices({ ...services, emulatorsEnabled: true, rpcs3Enabled: true });

@@ -52,6 +52,7 @@ RPC.EnsureFresh = method("EnsureFresh", function(data)
   if not is_shortcut(appid) then return { error = "not a shortcut" } end
   local requested = need(data, "parts")
   local ctx = data.context or {}
+  local caller_offline = ctx.noNetwork == true -- a paint from disk; a fetch follows it
   -- Library Setup (ADR-0086): until the user has run it, and for a game the user has not validated (a new game, a
   -- skipped one), a view or the sync answers from disk only. A game from before setup ("existing") fetches as before.
   local gate_open = require("setup_store").gate_open()
@@ -61,6 +62,19 @@ RPC.EnsureFresh = method("EnsureFresh", function(data)
   if not may_fetch then
     local pushed = provided_store.get(appid)
     may_fetch = type(pushed) == "table" and pushed.fill ~= false
+  end
+  -- Fallback for games already manually linked by hand (IGDB, ScreenScraper, or manual Steam mapping) before manual links
+  -- recorded a validated choice in choices_store: the user explicitly chose the game, so let it fetch its media and updates.
+  if not may_fetch then
+    local ok_m, rec = pcall(function() return require("web_metadata_db").get(appid) end)
+    if ok_m and type(rec) == "table" and type(rec.linked) == "table" and rec.linked.source and rec.linked.id then
+      may_fetch = true
+    else
+      local ok_s, entry = pcall(function() return require("steam_store_store").get(appid) end)
+      if ok_s and type(entry) == "table" and type(entry.mapping) == "table" and entry.mapping.source == "manual" then
+        may_fetch = true
+      end
+    end
   end
   if not gate_open or not may_fetch then ctx.noNetwork = true end
   if gate_open and not may_fetch and data.context and data.context.noNetwork ~= true and not unconfirmed_logged[appid] then
@@ -138,6 +152,11 @@ RPC.EnsureFresh = method("EnsureFresh", function(data)
         parts.media = recent
       else
         parts.media = media_service.ensure(appid, ctx)
+        -- Held back by Library Setup, not by a paint: no fetch will follow, so the answer is final. "pending" kept Steam's
+        -- Community Content placeholder loading for nothing (public PR #11).
+        if parts.media.status == "pending" and not caller_offline and (not gate_open or not may_fetch) then
+          parts.media = { status = "unsupported", message = "library setup", checkedAt = now_ms() }
+        end
         if parts.media.status == "error" then
           fresh().remember_error(appid, "media", now_ms(), parts.media)
         else
@@ -373,7 +392,12 @@ end)
 RPC.SetAchievementSource = method("SetAchievementSource", function(data)
   local appid = need(data, "appid")
   if not is_shortcut(appid) then return { error = "not a shortcut" } end
-  return ach().set_source(tonumber(appid), need(data, "source"), data.target)
+  local source = need(data, "source")
+  local res = ach().set_source(tonumber(appid), source, data.target)
+  if type(res) == "table" and res.ok and source ~= "none" then
+    pcall(function() require("choices_store").validate_manual(tonumber(appid), { achievements = source }) end)
+  end
+  return res
 end, { user_action = true })
 
 --- { appid, target }: what a RetroAchievements link would give (title, console, total, hash_status), nothing saved (ADR-0122).
@@ -408,12 +432,31 @@ RPC.IgdbLink = method("IgdbLink", function(data)
   return metadata_service.link_igdb(tonumber(appid), need(data, "igdb_id"), data.title, data.preview)
 end, { user_action = true })
 
+--- { title }: the IGDB games a title finds, for the link popup; nothing is saved.
+RPC.IgdbSearch = method("IgdbSearch", function(data)
+  local choices, err = require("web_igdb").search_candidates(need(data, "title"))
+  return { candidates = choices or {}, error = err }
+end, { user_action = true })
+
 --- { appid, ss_id, title }: link a game to a ScreenScraper game and take its Game Info, saved as the user's own edit (as
 --- IgdbLink).
 RPC.ScreenscraperLink = method("ScreenscraperLink", function(data)
   local appid = need(data, "appid")
   if not is_shortcut(appid) then return { error = "not a shortcut" } end
   return metadata_service.link_screenscraper(tonumber(appid), need(data, "ss_id"), data.title, data.preview)
+end, { user_action = true })
+
+--- { appid, vndb_id, title }: Link a game to a VNDB visual novel ID and fetch its full metadata
+RPC.VndbLink = method("VndbLink", function(data)
+  local appid = need(data, "appid")
+  if not is_shortcut(appid) then return { error = "not a shortcut" } end
+  return metadata_service.link_vndb(tonumber(appid), need(data, "vndb_id"), data.title, data.preview)
+end, { user_action = true })
+
+--- { title }: the VNDB entries a title finds, for the link popup; nothing is saved.
+RPC.VndbSearch = method("VndbSearch", function(data)
+  local choices, err = require("web_vndb").search_candidates(need(data, "title"))
+  return { candidates = choices or {}, error = err }
 end, { user_action = true })
 
 return RPC

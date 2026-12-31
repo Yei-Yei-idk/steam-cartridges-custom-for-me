@@ -19,6 +19,8 @@ export interface MetadataDeps {
     /** services.screenscraperEnabled and the routing service check for "screenscraper". `userAction`: the user asked for this game
      *  (Revert, a manual link), so the rules, which say what the plugin scans on its own, do not apply (ADR-0089). */
     allowScreenscraper(appid: ShortcutId, userAction?: boolean): boolean;
+    /** services.vndbEnabled and the routing service check for "vndb". */
+    allowVndb?(appid: ShortcutId, userAction?: boolean): boolean;
     /** What decides the controller badge without Steam Store data (app/controller + setting defaultFullController). */
     controller(appid: ShortcutId): ControllerContext;
 }
@@ -54,17 +56,23 @@ export function createMetadata(deps: MetadataDeps): MetadataResolver {
             storeItem = item ? metadataFromStoreItem(item, native, appid) : null;
         }
 
-        const res = await deps.backend.ensureFresh(appid, ["metadata"], {
-            title: deps.titleOf(appid) ?? "",
-            route,
-            identity,
-            storeItem: storeItem ?? undefined,
-            allowWeb: deps.allowWeb(appid, opts.userAction),
-            allowScreenscraper: deps.allowScreenscraper(appid, opts.userAction),
-            noNetwork: opts.noNetwork,
-        }, { lane: "view" }); // Game Info is the top of the page (ADR-0060)
+        let res: { error?: string; parts?: Record<string, unknown> };
+        try {
+            res = await deps.backend.ensureFresh(appid, ["metadata"], {
+                title: deps.titleOf(appid) ?? "",
+                route,
+                identity,
+                storeItem: storeItem ?? undefined,
+                allowWeb: deps.allowWeb(appid, opts.userAction),
+                allowScreenscraper: deps.allowScreenscraper(appid, opts.userAction),
+                allowVndb: deps.allowVndb?.(appid, opts.userAction) ?? false,
+                noNetwork: opts.noNetwork,
+            }, { lane: "view" }); // Game Info is the top of the page (ADR-0060)
+        } catch (err) {
+            res = { error: String((err as Error)?.message ?? err) };
+        }
 
-        const raw = res.error ? undefined : (res.parts.metadata as Part<GameMetadata> | undefined);
+        const raw = res.error ? undefined : (res.parts?.metadata as Part<GameMetadata> | undefined);
         const part: Part<GameMetadata> = withBadges(appid, raw ?? { status: "error", message: res.error ?? "no metadata part" });
         // A disk-only answer without data (the view's paint, ADR-0060) must not replace what the record holds.
         if (opts.noNetwork && !part.data) return part;
@@ -79,7 +87,8 @@ export function createMetadata(deps: MetadataDeps): MetadataResolver {
             if (part?.data) deps.records.update(appid, { metadata: withBadges(appid, part) });
         },
         async preload() {
-            const res = await deps.backend.getAllRecords({ lane: "view" });
+            const res = await deps.backend.getAllRecords({ lane: "view" }).catch(() => undefined);
+            if (!res) return;
             for (const [key, parts] of Object.entries(res.records ?? {})) {
                 const appid = Number(key) as ShortcutId;
                 if (!Number.isFinite(appid)) continue;

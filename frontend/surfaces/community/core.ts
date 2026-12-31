@@ -1,7 +1,8 @@
 /**
  * Pure part of the community surface (features plan F2, ADR-0046): our media items as the items Steam's Community
  * Content loader returns from `library/appcommunityfeed/<appid>` (module 77163, class `ae`). Shape copied from a live
- * feed (435150, 2026-09-30): the card code reads every field below. Its one runtime import carries `.ts` for the tests.
+ * feed (435150, 2026-09-30): the card code reads every field below. Its runtime imports
+ * carry `.ts` for the tests.
  *
  * Card types Steam renders (EWorkshopFileType, module 44846): 3 Artwork and 5 Screenshot (an image; a click opens
  * Steam's fullscreen viewer on full_image_url), 4 Video (Steam's own YouTube player on youtube_video_id). Guides (9, 10)
@@ -10,7 +11,8 @@
 import type { MediaItem } from "../../kernel/record";
 import type { MediaImage } from "../../kernel/media-bin";
 import { toShortcutId } from "../../kernel/appid.ts";
-import { EPIC_ICON, IGDB_ICON, SCREENSCRAPER_ICON, XBOX_ICON } from "./icons.ts";
+import { hasSteamClass } from "../../steam/class-names.ts";
+import { EPIC_ICON, IGDB_ICON, SCREENSCRAPER_ICON, VNDB_ICON, XBOX_ICON } from "./icons.ts";
 
 export const FILE_TYPE = { artwork: 3, video: 4, screenshot: 5 } as const;
 
@@ -25,7 +27,7 @@ export function feedId(appid: number, index: number): string {
     return String(FEED_ID_BASE + appid * MAX_ITEMS + index);
 }
 
-export const CREATOR_NAMES: Record<MediaItem["source"], string> = { igdb: "IGDB", screenscraper: "ScreenScraper", epic: "Epic Games Store", xbox: "Xbox" };
+export const CREATOR_NAMES: Record<MediaItem["source"], string> = { igdb: "IGDB", screenscraper: "ScreenScraper", vndb: "VNDB", epic: "Epic Games Store", xbox: "Xbox" };
 
 /**
  * Each source is a made-up Steam account (public individual accounts 2147483101 to 2147483104, at the top of the signed
@@ -39,8 +41,9 @@ export const CREATOR_STEAMIDS: Record<MediaItem["source"], string> = {
     screenscraper: "76561200107748830",
     epic: "76561200107748831",
     xbox: "76561200107748832",
+    vndb: "76561200107748833",
 };
-const ACCOUNT_SOURCE: Record<number, MediaItem["source"]> = { 2147483101: "igdb", 2147483102: "screenscraper", 2147483103: "epic", 2147483104: "xbox" };
+const ACCOUNT_SOURCE: Record<number, MediaItem["source"]> = { 2147483101: "igdb", 2147483102: "screenscraper", 2147483103: "epic", 2147483104: "xbox", 2147483105: "vndb" };
 
 /** The source whose made-up account this is, or undefined for any real account. O(1). */
 export function sourceOfAccount(accountId: unknown): MediaItem["source"] | undefined {
@@ -51,6 +54,7 @@ export function sourceOfAccount(accountId: unknown): MediaItem["source"] | undef
 export const CREATOR_AVATARS: Record<MediaItem["source"], string> = {
     igdb: IGDB_ICON,
     screenscraper: SCREENSCRAPER_ICON,
+    vndb: VNDB_ICON,
     epic: EPIC_ICON,
     xbox: XBOX_ICON,
 };
@@ -252,8 +256,11 @@ export const EMPTY_ANSWER = (): { vecContent: FeedItem[]; mapVotes: Map<string, 
 /** How long a feed whose manual has no first-page cover yet waits for it before it is served with the placeholder (ms). */
 export const COVER_WAIT_MS = 8_000;
 
-/** How long a shortcut's first page waits for its media before Steam is told there is nothing (ms). */
-export const FIRST_PAGE_HOLD_MS = 120_000;
+/**
+ * How long a shortcut's first page waits for its media before Steam is told there is nothing (ms). Media that arrives later
+ * still shows: the surface gives the section a fresh load.
+ */
+export const FIRST_PAGE_HOLD_MS = 20_000;
 
 export interface FirstPageHold {
     /** A promise Steam's loader awaits: its answer once `release(appid)` runs, or after the time limit. */
@@ -290,7 +297,12 @@ export function createFirstPageHold(
                     timers.clear(timer);
                     resolve(answerFor(appid));
                 };
-                timer = timers.set(done, ms);
+                timer = timers.set(() => {
+                    const rest = (held.get(appid) ?? []).filter((d) => d !== done);
+                    if (rest.length > 0) held.set(appid, rest);
+                    else held.delete(appid);
+                    done();
+                }, ms);
                 const list = held.get(appid) ?? [];
                 list.push(done);
                 held.set(appid, list);
@@ -348,7 +360,7 @@ export function isOurAvatar(url: unknown): boolean {
 export function isPlaceholderAppIcon(type: unknown, props: unknown): boolean {
     if (type !== "img") return false;
     const p = props as { src?: unknown; className?: unknown } | null | undefined;
-    if (!p || typeof p.className !== "string" || !p.className.includes("AppIcon")) return false;
+    if (!p || typeof p.className !== "string" || !hasSteamClass(p.className, "AppIcon")) return false;
     return p.src === undefined || (typeof p.src === "string" && p.src.includes("avatars.steamstatic.com/"));
 }
 
@@ -371,7 +383,7 @@ export function isViewerImage(type: unknown, props: unknown, isOurUrl: (url: str
 export function isDateRow(type: unknown, props: unknown): boolean {
     if (type !== "div") return false;
     const p = props as { className?: unknown } | null | undefined;
-    return !!p && typeof p.className === "string" && p.className.includes("IconAndDate");
+    return !!p && typeof p.className === "string" && hasSteamClass(p.className, "IconAndDate");
 }
 
 /**
@@ -384,9 +396,9 @@ export function isScrollLabel(type: unknown, props: unknown): boolean {
     return (
         !!p &&
         typeof p.className === "string" &&
-        p.className.includes("ScrollForMore") &&
         Array.isArray(p.children) &&
-        p.children.some((child) => typeof child === "string" && /^scroll down for comments$/i.test(child.trim()))
+        p.children.some((child) => typeof child === "string" && /^scroll down for comments$/i.test(child.trim())) &&
+        hasSteamClass(p.className, "ScrollForMore")
     );
 }
 
@@ -397,7 +409,7 @@ export const MANUAL_SCROLL_TEXT = "Scroll down to view the manual";
 export function isCreatedByLabel(type: unknown, props: unknown): boolean {
     if (type !== "div") return false;
     const p = props as { className?: unknown; children?: unknown } | null | undefined;
-    return !!p && typeof p.children === "string" && typeof p.className === "string" && p.className.includes("Label") && /^created by$/i.test(p.children.trim());
+    return !!p && typeof p.children === "string" && typeof p.className === "string" && /^created by$/i.test(p.children.trim()) && hasSteamClass(p.className, "Label");
 }
 
 /**

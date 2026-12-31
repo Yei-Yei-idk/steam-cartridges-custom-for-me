@@ -6,11 +6,20 @@
 import { asList } from "../../kernel/lists";
 import { backend, type AchievementPackInfo, type StoreCandidate } from "../../ports/backend";
 import type { PanelContext } from "../context";
-import { hashLine, igdbReference, ssId, steamChoice, steamQuery, type LinkSource } from "./link-wizard-state";
+import { hashLine, igdbChoice, igdbQuery, igdbReference, isExplicitIgdbReference, ssId, steamChoice, steamQuery, vndbChoice, vndbId, vndbQuery, type LinkChoice, type LinkSource } from "./link-wizard-state";
 import { backend as storeBackend } from "../../third-party/backend";
 import { pushGame } from "../../third-party/push";
 import { pushLinked } from "../../third-party/live-unlocks";
-import { LINKABLE_MORE, LINKABLE_STORES, achievementAdvice, ownedXboxChoices, parseStoreKey, storeChoices } from "./store-link";
+import { EXOPHASE_ENABLED } from "../../third-party/exophase-switch";
+import { LINKABLE_MORE, LINKABLE_STORES, achievementAdvice, memoAge, ownedXboxChoices, parseStoreKey, settleWithin, storeChoices, storeEmptyMessage, storeHasMetadata } from "./store-link";
+
+/**
+ * How long the store search waits for a fresh installed-games list: with a list remembered from an earlier read, a short wait
+ * then that list; with none, a bit less than the window's own 30 s so the message says what happened.
+ */
+const LIVE_WAIT_WITH_MEMO_MS = 8_000;
+const LIVE_WAIT_MS = 25_000;
+const SIDE_CALL_MS = 5_000;
 
 /** `stores`: the linkable store kinds to list after Steam, IGDB and ScreenScraper (store-link.dropdownStores). */
 export function gameDataSources(appid: number, editor: PanelContext["editor"], stores: readonly string[] = []): LinkSource[] {
@@ -45,21 +54,31 @@ export function gameDataSources(appid: number, editor: PanelContext["editor"], s
     const igdb: LinkSource = {
         id: "igdb",
         name: "IGDB",
-        fields: [{ label: "IGDB game ID, slug or link", description: "Enter a numeric ID, a game slug or its igdb.com/games/… address" }],
-        parse: (v) => {
-            const reference = igdbReference(v[0] ?? "");
-            return reference === undefined ? undefined : String(reference);
-        },
+        fields: [{ label: "IGDB title, ID, slug or URL", description: "Enter a title, numeric ID, game slug or igdb.com/games/ link" }],
+        parse: (v) => igdbQuery(v[0] ?? ""),
         async find(query) {
-            const res = await editor.previewIgdb(appid, query);
-            if (res.error || !res.game) return { choices: [], error: res.error ?? "IGDB did not return a game." };
-            return {
-                choices: [{ key: query, label: res.game.title, details: res.game.details }],
-            };
+            const reference = igdbReference(query);
+            const byId: LinkChoice[] = [];
+            let idError: string | undefined;
+            if (reference !== undefined) {
+                const res = await editor.previewIgdb(appid, reference);
+                const id = res.game?.igdbId ?? (typeof reference === "number" ? reference : undefined);
+                if (res.game && id) {
+                    byId.push({ key: String(id), label: res.game.title, details: [res.game.details, `IGDB #${id}`].filter(Boolean).join(" · ") });
+                } else {
+                    idError = res.error ?? "IGDB did not return a game ID.";
+                }
+                if (query.length < 2 || isExplicitIgdbReference(query)) return { choices: byId, error: idError };
+            }
+            // A slug or number can also be a title. Show the exact match first.
+            const found = await editor.searchIgdb(query);
+            const choices = [...byId, ...found.candidates.map(igdbChoice).filter((c) => c.key !== byId[0]?.key)];
+            if (choices.length === 0) return { choices, error: found.error ?? idError ?? "No IGDB game has this title or id." };
+            return { choices };
         },
         async save(choice) {
-            const res = await editor.linkIgdb(appid, choice.key, choice.label);
-            return res.error ? { error: res.error } : { message: `Linked to ${choice.label} on IGDB.` };
+            const res = await editor.linkIgdb(appid, Number(choice.key), choice.label);
+            return res.error ? { error: res.error } : { message: `Linked to IGDB game #${choice.key} (${choice.label}).` };
         },
     };
 
@@ -84,7 +103,35 @@ export function gameDataSources(appid: number, editor: PanelContext["editor"], s
         },
     };
 
-    return [steam, igdb, screenscraper, ...stores.map((k) => storeGameSource(appid, k))];
+    const vndb: LinkSource = {
+        id: "vndb",
+        name: "VNDB",
+        fields: [{ label: "VNDB title, ID or URL", description: "A title, v2002, or the vndb.org/v… page address" }],
+        parse: (v) => vndbQuery(v[0] ?? ""),
+        async find(query) {
+            const id = vndbId(query);
+            const byId: LinkChoice[] = [];
+            let idError: string | undefined;
+            if (id !== undefined) {
+                const res = await editor.previewVndb(appid, id);
+                if (res.game) byId.push({ key: String(id), label: res.game.title, details: [res.game.details, `VNDB v${id}`].filter(Boolean).join(" · ") });
+                else idError = res.error;
+                if (query.length < 2 || /^https?:\/\//i.test(query) || /^v\d+$/i.test(query)) {
+                    return { choices: byId, error: res.game ? undefined : (idError ?? "VNDB did not return an entry.") };
+                }
+            }
+            const found = await editor.searchVndb(query);
+            const choices = [...byId, ...found.candidates.map(vndbChoice).filter((c) => c.key !== byId[0]?.key)];
+            if (choices.length === 0) return { choices, error: found.error ?? "No VNDB entry has this title or id." };
+            return { choices };
+        },
+        async save(choice) {
+            const res = await editor.linkVndb(appid, Number(choice.key), choice.label);
+            return res.error ? { error: res.error } : { message: `Linked to VNDB v${choice.key} (${choice.label}).` };
+        },
+    };
+
+    return [steam, igdb, screenscraper, vndb, ...stores.map((k) => storeGameSource(appid, k))];
 }
 
 /**
@@ -98,6 +145,7 @@ export function storeGameSource(appid: number, kind: string): LinkSource {
     return {
         id: `store:${kind}`,
         name,
+        local: true,
         fields: [{
             label: "Game title",
             description: kind === "xbox"
@@ -107,14 +155,28 @@ export function storeGameSource(appid: number, kind: string): LinkSource {
         parse: (v) => (v[0] ?? "").trim() || "*",
         async find(query) {
             const q = query === "*" ? "" : query;
-            const res = await storeBackend.storeInstalledGames(true, false, LINKABLE_MORE).catch(() => undefined);
-            if (!res || (res as { error?: string }).error) return { choices: [], error: `${name}'s installed games could not be read. Press Retry.` };
-            const choices = storeChoices(res as Record<string, unknown>, q, appid, 30, kind);
-            const accounts = await storeBackend.storeAccounts().catch(() => undefined);
-            let note = achievementAdvice(kind, accounts);
+            // Read from this PC, never from the store's servers: a slow answer means the plugin's backend is busy.
+            const remembered = storeBackend.lastInstalled(kind);
+            const live = storeBackend.storeInstalledGames(true, false, LINKABLE_MORE)
+                .then((r) => (r && !(r as { error?: string }).error ? r : undefined));
+            let res: Record<string, unknown> | undefined = await settleWithin(live, remembered ? LIVE_WAIT_WITH_MEMO_MS : LIVE_WAIT_MS);
+            let staleNote: string | undefined;
+            if (!res && remembered) {
+                res = { [kind]: remembered.games };
+                staleNote = `Listed from the read of ${memoAge(remembered.at, Date.now())}: Steam Cartridges is busy and did not answer in time. A game installed since then shows after Retry.`;
+                void storeBackend.storeLogLine("warn", `[link] ${kind} search: installed-games read slow or failed; used the list remembered (${remembered.games.length} games)`).catch(() => undefined);
+            }
+            if (!res) {
+                void storeBackend.storeLogLine("warn", `[link] ${kind} search: installed-games read slow or failed; nothing remembered`).catch(() => undefined);
+                return { choices: [], error: `${name}'s installed games are read from this PC, not from ${name}'s servers, and Steam Cartridges is busy right now. Press Retry in a moment.` };
+            }
+            const totalInstalled = storeChoices(res, "", appid, 999, kind).length;
+            const choices = storeChoices(res, q, appid, 30, kind);
+            const accounts = await settleWithin(storeBackend.storeAccounts(), SIDE_CALL_MS);
+            let note = [staleNote, achievementAdvice(kind, accounts)].filter(Boolean).join("\n") || undefined;
             if (kind === "xbox") {
                 if (accounts?.xbox?.signed_in === true) {
-                    const owned = await storeBackend.storeOwnedXbox().catch(() => undefined);
+                    const owned = await settleWithin(storeBackend.storeOwnedXbox(), LIVE_WAIT_WITH_MEMO_MS);
                     const taken = new Set(choices.map((c) => c.key));
                     choices.push(...ownedXboxChoices(owned, q, taken));
                     if (owned?.error) note = [`Your Xbox library could not be read (${owned.error}); only installed games are listed.`, note].filter(Boolean).join("\n");
@@ -123,7 +185,8 @@ export function storeGameSource(appid: number, kind: string): LinkSource {
                 }
             }
             if (choices.length === 0) {
-                const none = q ? `No ${name} game has this title.` : `No ${name} game was found on this PC.`;
+                void storeBackend.storeLogLine("info", `[link] ${kind} search: 0 matches (installed=${totalInstalled}, query-empty=${q === ""})`).catch(() => undefined);
+                const none = storeEmptyMessage(kind, q, totalInstalled);
                 return { choices: [], error: [none, note].filter(Boolean).join("\n") };
             }
             return { choices, note };
@@ -131,14 +194,30 @@ export function storeGameSource(appid: number, kind: string): LinkSource {
         async save(choice) {
             const k = parseStoreKey(choice.key);
             if (!k) return { error: "Not a store game." };
-            const r = await storeBackend.storeLinkShortcut(appid, k.kind, k.key, "user").catch(() => undefined);
-            if (!r?.ok) return { error: "The link could not be saved." };
+            let saveErr: unknown;
+            const r = await storeBackend.storeLinkShortcut(appid, k.kind, k.key, "user").catch((e) => {
+                saveErr = e;
+                return undefined;
+            });
+            if (!r?.ok) {
+                const msg = saveErr ? String((saveErr as Error)?.message ?? saveErr) : "";
+                if (/timeout/i.test(msg)) {
+                    return { error: "Steam Cartridges was busy and did not answer in time. Press Retry in a moment." };
+                }
+                return { error: "The link could not be saved." };
+            }
             // A list linked by hand before (Exophase, RetroAchievements, a pack) gives way to the store's.
             await backend.clearAchievementSource(appid).catch(() => undefined);
             if (k.kind === "xbox") await pushGame(appid);
             else pushLinked(k.kind, appid);
             const advice = achievementAdvice(k.kind, await storeBackend.storeAccounts().catch(() => undefined));
-            return { message: [`Linked to ${choice.label} (${LINKABLE_STORES[k.kind]}). Its Game Info and achievements arrive in a moment.`, advice].filter(Boolean).join(" ") };
+            if (storeHasMetadata(k.kind)) {
+                return { message: [`Linked to ${choice.label} (${LINKABLE_STORES[k.kind]}). Its Game Info and achievements arrive in a moment.`, advice].filter(Boolean).join(" ") };
+            }
+            const extra = advice
+                ? `${advice} For Game Info and artwork, link Steam, IGDB or ScreenScraper.`
+                : "Its achievements arrive in a moment. For Game Info and artwork, link Steam, IGDB or ScreenScraper.";
+            return { message: `Linked to ${choice.label} (${LINKABLE_STORES[k.kind]}). ${extra}` };
         },
     };
 }
@@ -237,5 +316,7 @@ export function achievementSources(appid: number, packs: AchievementPackInfo[]):
     };
 
     // A store game is linked from the Game data source card (one entry per store, ADR-0129), not from here.
-    return safePacks.length > 0 ? [ra, exophase, pack, none] : [ra, exophase, none];
+    // ADR-0137: Exophase is off, so it is not offered (a list linked before keeps showing).
+    const exo = EXOPHASE_ENABLED ? [exophase] : [];
+    return safePacks.length > 0 ? [ra, ...exo, pack, none] : [ra, ...exo, none];
 }

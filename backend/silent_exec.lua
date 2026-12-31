@@ -112,16 +112,13 @@ function M.run(cmd, wait_ms)
   end)
 
   if ok == 0 then
-    -- Fallback to io.popen if CreateProcessA failed
-    local pipe = io.popen(cmd)
-    if not pipe then return nil, "failed to spawn" end
-    local out = pipe:read("*a")
-    pipe:close()
-    return out
+    -- No io.popen here: it would be refused for the same reason, and when it is not, its read has no time limit and holds
+    -- the whole backend (one call at a time) for as long as the program runs.
+    return nil, "CreateProcess refused"
   end
 
   -- Wait up to 5 seconds (or `wait_ms`)
-  kernel32.WaitForSingleObject(pi.hProcess, tonumber(wait_ms) or 5000)
+  local waited = kernel32.WaitForSingleObject(pi.hProcess, tonumber(wait_ms) or 5000)
   kernel32.CloseHandle(pi.hProcess)
   kernel32.CloseHandle(pi.hThread)
 
@@ -133,6 +130,9 @@ function M.run(cmd, wait_ms)
   f:close()
   os.remove(outfile)
 
+  -- WAIT_TIMEOUT: the program is still running, so `output` is only what it wrote so far. Callers that only read the first value
+  -- keep the old behaviour; a reader that must not use half a list checks the second (Mohamed Hany's log: 35 of 217 keys).
+  if tonumber(waited) == 0x102 then return output, "timeout" end
   return output
 end
 

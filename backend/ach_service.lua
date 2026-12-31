@@ -166,11 +166,12 @@ local SOURCES = {
       local schema = st.schema
       if type(schema) ~= "table" or type(schema.exophase_url) ~= "string" then
         if ctx and ctx.local_only then return nil, "Exophase list to read again (web)" end
+        if not require("exophase_switch").on("rebuild") then return nil, "Exophase is off (ADR-0137): no list stored" end
         local err
         schema, err = exophase_rebuild(appid, st)
         if not schema then return nil, err end
         st = store.get_state(appid)
-      elseif not (ctx and ctx.local_only) and (tonumber(schema.schema_version) or 0) < M.EXOPHASE_SCHEMA_VERSION then
+      elseif require("exophase_switch").ENABLED and not (ctx and ctx.local_only) and (tonumber(schema.schema_version) or 0) < M.EXOPHASE_SCHEMA_VERSION then
         -- One-time next-fetch migration of pre-groups Exophase schemas; keeps existing schema & unlocks if offline.
         local rebuilt = exophase_rebuild(appid, st)
         if rebuilt then
@@ -346,10 +347,11 @@ function M._resolve(appid, ctx)
       if okF and type(res) == "table" and res.schema then
         local name = (source.name == "provided" and res.source) or res.answered_by or source.name
         M.tell_answer(appid, name, res.schema, res.unlocks, tried)
+        local cur = store.get_state(appid)
         return {
           status = "ok",
           source = name,
-          data = { schema = res.schema, unlocks = res.unlocks or {} },
+          data = { schema = res.schema, unlocks = res.unlocks or {}, disabled_groups = cur and cur.disabled_groups or {} },
           checkedAt = now_ms(),
         }, res
       end
@@ -460,7 +462,7 @@ function M.local_part(appid)
   -- one. Entries written before the source was stored are RetroAchievements' when their list is ("ra_<game>").
   local source = st.source
   if not source and type(st.schema_appid) == "string" and st.schema_appid:match("^ra_") then source = "retroachievements" end
-  return { status = "ok", source = source, data = { schema = st.schema, unlocks = st.unlocks or {} }, checkedAt = now_ms() }
+  return { status = "ok", source = source, data = { schema = st.schema, unlocks = st.unlocks or {}, disabled_groups = st.disabled_groups or {} }, checkedAt = now_ms() }
 end
 
 --- Every shortcut appid (a number) the store holds an entry for, with or without a schema. Disk only;
@@ -534,6 +536,7 @@ M.EXOPHASE_ICON_SECONDS = 8
 --- What the popup says for an Exophase failure.
 function M.exophase_error(why)
   local w = tostring(why or "")
+  if w == "disabled" then return require("exophase_switch").MESSAGE end
   if w == "address" then return "That is not an Exophase game page. Paste the address of the game's Achievements or Trophies page on exophase.com." end
   if w == "paused" or w == "cloudflare" or w:match("^status%-[45]") or w == "network" then
     return "Exophase did not answer (" .. w .. "). Try again later."
@@ -544,6 +547,7 @@ end
 
 --- Whether an Exophase list still has icons on Exophase's host that were not tried yet.
 function M.exophase_icons_due(schema)
+  if not require("exophase_switch").ENABLED then return false end -- ADR-0137: icons stay as stored
   if type(schema) ~= "table" or type(schema.icon_key) ~= "string" then return false end
   local tried = 0
   for _, a in ipairs(type(schema.achievements) == "table" and schema.achievements or {}) do

@@ -32,6 +32,7 @@ export interface IngestDeps {
     owned(): OwnedCandidate[];
     allowWeb(appid: ShortcutId): boolean;
     allowScreenscraper(appid: ShortcutId): boolean;
+    allowVndb?(appid: ShortcutId): boolean;
     hardcore(): boolean;
     /** Polite pause between shortcuts (300 ms). */
     sleep(ms: number): Promise<void>;
@@ -71,7 +72,7 @@ const PAUSE_MS = 100;
 const BACKGROUND = { lane: "background" } as const;
 
 /** Sources whose pause should stop a run (sgdb is not used here). */
-const RELEVANT_SOURCES = ["steam-store", "igdb", "screenscraper", "steam-web", "retroachievements"];
+const RELEVANT_SOURCES = ["steam-store", "igdb", "screenscraper", "vndb", "steam-web", "retroachievements"];
 
 /** Seconds (epoch) until which a relevant source stays paused, or 0. */
 function pausedUntil(res: { paused?: Record<string, number> } | undefined): number {
@@ -146,6 +147,7 @@ export function createIngest(deps: IngestDeps): Ingest {
             owned: deps.owned(),
             allowWeb: deps.allowWeb(appid),
             allowScreenscraper: deps.allowScreenscraper(appid),
+            allowVndb: deps.allowVndb?.(appid) ?? false,
             hardcore: deps.hardcore(),
             force,
             deferSave: true,
@@ -166,9 +168,15 @@ export function createIngest(deps: IngestDeps): Ingest {
             if (p?.status === "error" && p?.message) errors.push(`${part}: ${p.message}`);
         };
         if (route.bucket === "steam-store") {
-            const res = await deps.backend.ensureFresh(appid, ["identity"], base, BACKGROUND);
-            requests += res.requests ?? 1; // an older backend does not say: assume it asked
-            if (pausedIn(res)) return { stop: true, done: false, errors, requests, until: pausedUntil(res) };
+            let res: { error?: string; requests?: number; parts?: Record<string, any> };
+            try {
+                res = await deps.backend.ensureFresh(appid, ["identity"], base, BACKGROUND);
+            } catch (e) {
+                errors.push(`identity: ${String((e as Error)?.message ?? e)}`);
+                res = {};
+            }
+            requests += res.requests ?? (res.parts ? 1 : 0); // an older backend does not say: assume it asked
+            if (pausedIn(res as never)) return { stop: true, done: false, errors, requests, until: pausedUntil(res as never) };
             if (res.error) errors.push(`identity: ${res.error}`);
             identity = res.parts?.identity as Part<Identity> | undefined;
             noteError("identity", res as never);
@@ -181,9 +189,15 @@ export function createIngest(deps: IngestDeps): Ingest {
         const native = identity?.data?.native;
         const parts: ("metadata" | "achievements")[] = native ? ["achievements"] : ["metadata", "achievements"];
         for (const part of parts) {
-            const res = await deps.backend.ensureFresh(appid, [part], { ...base, identity }, BACKGROUND);
-            requests += res.requests ?? 1; // an older backend does not say: assume it asked
-            if (pausedIn(res)) return { stop: true, done: false, errors, requests, until: pausedUntil(res) };
+            let res: { error?: string; requests?: number; parts?: Record<string, any> };
+            try {
+                res = await deps.backend.ensureFresh(appid, [part], { ...base, identity }, BACKGROUND);
+            } catch (e) {
+                errors.push(`${part}: ${String((e as Error)?.message ?? e)}`);
+                res = {};
+            }
+            requests += res.requests ?? (res.parts ? 1 : 0); // an older backend does not say: assume it asked
+            if (pausedIn(res as never)) return { stop: true, done: false, errors, requests, until: pausedUntil(res as never) };
             if (res.error) errors.push(`${part}: ${res.error}`);
             noteError(part, res as never);
             note(part, res as never);

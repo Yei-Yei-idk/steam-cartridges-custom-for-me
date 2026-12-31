@@ -21,7 +21,11 @@ local M = {}
 --- Injectable for tests. nil = the real dependency.
 M.deps = {
   igdb_query = nil,    -- nil = web_igdb.query(apicalypse)
+  vndb_media = nil,    -- nil = web_vndb.fetch_media(vndb_id)
   ss_jeu = nil,        -- nil = screenscraper_media.jeu_for(appid, title, info) -> jeu | nil, err
+  ss_jeu_by_id = nil,  -- nil = screenscraper_media.jeu_by_id(appid, ss_id) -> jeu | nil, err
+  metadata_get = nil,  -- nil = metadata_db.get(appid)
+  choice_get = nil,    -- nil = choices_store.get(appid)
   provided = nil,      -- fun(appid) -> pushed record | nil ; nil = provided_store.get (ADR-0067)
   shortcut_info = nil, -- nil = registry.shortcut (the shortcuts.vdf entry)
   download = nil,      -- nil = screenscraper_media.download(url) -> body, ext, width, height
@@ -30,6 +34,17 @@ M.deps = {
   cache = nil,         -- nil = media_cache
   now = function() return os.time() end,
 }
+
+local skip_logged = {} -- appid -> last skip reason logged this session (prevents log spam)
+local function log_media(msg)
+  pcall(function() require("plog").event("media", msg) end)
+end
+local function log_skip_once(appid, status, reason)
+  local tag = status .. ":" .. reason
+  if skip_logged[appid] == tag then return end
+  skip_logged[appid] = tag
+  log_media("game " .. tostring(appid) .. ": " .. status .. " (reason=" .. reason .. ")")
+end
 
 local IGDB_IMAGE = "https://images.igdb.com/igdb/image/upload/"
 local IGDB_FIELDS = "fields videos.video_id, videos.name, screenshots.image_id, screenshots.width, screenshots.height, "
@@ -65,6 +80,22 @@ end
 
 local function ss_jeu(appid, title, info)
   return (M.deps.ss_jeu or require("screenscraper_media").jeu_for)(appid, title, info)
+end
+
+local function ss_jeu_by_id(appid, ss_id)
+  return (M.deps.ss_jeu_by_id or require("screenscraper_media").jeu_by_id)(appid, ss_id)
+end
+
+local function read_meta(appid)
+  local fn = M.deps.metadata_get or function(id) return require("web_metadata_db").get(id) end
+  local ok, rec = pcall(fn, appid)
+  return ok and type(rec) == "table" and rec or nil
+end
+
+local function read_choice(appid)
+  local fn = M.deps.choice_get or function(id) return require("choices_store").get(id) end
+  local ok, c = pcall(fn, appid)
+  return ok and type(c) == "table" and c or nil
 end
 
 --- One IGDB game -> media items (pure): { kind, source = "igdb", youtube?, url?, thumb?, width?, height?, title? }.
@@ -122,15 +153,47 @@ function M.ensure(appid, ctx)
   end
 
   local igdb_id = tonumber(ctx.igdb_id)
+  local ss_id = tonumber(ctx.ss_id)
+  local vndb_id = tonumber(ctx.vndb_id)
+  if not igdb_id or not ss_id or not vndb_id then
+    local rec = read_meta(appid)
+    if rec then
+      if not igdb_id then
+        igdb_id = tonumber(rec.igdb_id)
+          or (type(rec.linked) == "table" and rec.linked.source == "igdb" and tonumber(rec.linked.id) or nil)
+      end
+      if not ss_id then
+        ss_id = (type(rec.linked) == "table" and rec.linked.source == "screenscraper" and tonumber(rec.linked.id))
+          or tonumber(rec.ss_id)
+      end
+      if not vndb_id then
+        vndb_id = tonumber(rec.vndb_id)
+          or (type(rec.linked) == "table" and rec.linked.source == "vndb" and tonumber(rec.linked.id) or nil)
+      end
+    end
+    if not igdb_id or not ss_id or not vndb_id then
+      local c = read_choice(appid)
+      if c then
+        if not igdb_id then igdb_id = tonumber(c.igdb_id) end
+        if not ss_id then ss_id = tonumber(c.ss_id) end
+        if not vndb_id then vndb_id = tonumber(c.vndb_id) end
+      end
+    end
+  end
   local use_igdb = ctx.allowWeb and igdb_id ~= nil
   local use_ss = ctx.allowScreenscraper and true or false
+  local use_vndb = ctx.allowVndb and vndb_id ~= nil
   local pushed, pushed_source, pushed_fill = provided_items(appid)
   local use_store = pushed ~= nil
   -- A store's game whose extension turned "fill from other sources" off keeps the store's media alone.
-  if use_store and pushed_fill == false then use_igdb, use_ss = false, false end
-  local can_fetch = ((use_igdb or use_ss) and not ctx.noNetwork) or use_store
+  if use_store and pushed_fill == false then use_igdb, use_ss, use_vndb = false, false, false end
+  local can_fetch = ((use_igdb or use_ss or use_vndb) and not ctx.noNetwork) or use_store
   if stored then
     local due = ctx.force or fresh().is_stale(appid, "media", { status = "ok" }, now_ms())
+    -- A newly linked IGDB, ScreenScraper, or VNDB game id supersedes the old cached media immediately.
+    if not due and use_igdb and igdb_id and tonumber(stored.igdb_id) ~= math.floor(igdb_id) then due = true end
+    if not due and use_ss and ss_id and tonumber(stored.ss_id) ~= math.floor(ss_id) then due = true end
+    if not due and use_vndb and vndb_id and tonumber(stored.vndb_id) ~= math.floor(vndb_id) then due = true end
     if use_store and not ctx.noNetwork and not due then
       -- Pushed media the stored list does not have yet (an extension reported after the last refresh): refresh now.
       local has, seen, dup = false, {}, false
@@ -146,7 +209,12 @@ function M.ensure(appid, ctx)
     end
     if not (due and can_fetch) then return part("ok", stored, { source = "local" }) end
   elseif not can_fetch then
-    return part(ctx.noNetwork and "pending" or "unsupported")
+    local status = ctx.noNetwork and "pending" or "unsupported"
+    local reason = ctx.noNetwork and "no-network"
+      or ((ctx.allowWeb or ctx.allowVndb) and not igdb_id and not vndb_id and not use_ss and "no-media-id")
+      or "sources-off"
+    log_skip_once(appid, status, reason)
+    return part(status)
   end
 
   local items, data = {}, {}
@@ -159,6 +227,7 @@ function M.ensure(appid, ctx)
   end
   use_igdb = use_igdb and not ctx.noNetwork
   use_ss = use_ss and not ctx.noNetwork
+  use_vndb = use_vndb and not ctx.noNetwork
   if use_igdb then
     igdb_id = math.floor(igdb_id)
     local ok, res = pcall(igdb_query, IGDB_FIELDS .. "where id = " .. igdb_id .. ";")
@@ -170,7 +239,15 @@ function M.ensure(appid, ctx)
     end
   end
   if use_ss then
-    local ok, jeu, err = pcall(ss_jeu, appid, ctx.title or "", shortcut_info(appid))
+    local ok, jeu, err
+    if ss_id then
+      ok, jeu, err = pcall(ss_jeu_by_id, appid, math.floor(ss_id))
+      if not ok or (type(jeu) ~= "table" and err ~= "no-credentials") then
+        ok, jeu, err = pcall(ss_jeu, appid, ctx.title or "", shortcut_info(appid))
+      end
+    else
+      ok, jeu, err = pcall(ss_jeu, appid, ctx.title or "", shortcut_info(appid))
+    end
     if ok and type(jeu) == "table" then
       answered = true
       data.ss_id = tonumber(jeu.id)
@@ -185,23 +262,44 @@ function M.ensure(appid, ctx)
       setup_missing = true
     end
   end
+  if use_vndb then
+    vndb_id = math.floor(vndb_id)
+    local fetch_vndb = M.deps.vndb_media or require("web_vndb").fetch_media
+    local ok, v_items = pcall(fetch_vndb, vndb_id)
+    if ok and type(v_items) == "table" then
+      answered = true
+      data.vndb_id = vndb_id
+      sources[#sources + 1] = "vndb"
+      for _, it in ipairs(v_items) do items[#items + 1] = it end
+    end
+  end
 
   if not answered then
     if stored then
       fresh().touch(appid, "media", now_ms(), "error") -- due again after the short error TTL
       return part("ok", stored, { source = "local" })
     end
-    if setup_missing and not use_igdb then return part("needs-setup", nil, { message = "screenscraper account" }) end
+    if setup_missing and not use_igdb and not use_vndb then
+      log_skip_once(appid, "needs-setup", "screenscraper-account")
+      return part("needs-setup", nil, { message = "screenscraper account" })
+    end
     local net = require("net")
-    if (use_igdb and net.is_paused("igdb")) or (use_ss and net.is_paused("screenscraper")) then
+    if (use_igdb and net.is_paused("igdb"))
+      or (use_ss and net.is_paused("screenscraper"))
+      or (use_vndb and net.is_paused("vndb")) then
+      log_skip_once(appid, "pending", "paused")
       return part("pending", nil, { message = "paused" })
     end
+    log_skip_once(appid, "error", "no-source-answered")
     return part("error", nil, { message = "no media source answered" })
   end
 
   data.items = items
   store.set(appid, data)
   fresh().touch(appid, "media", now_ms())
+  skip_logged[appid] = nil
+  log_media(string.format("game %s: ok sources=%s items=%d igdb=%s ss=%s vndb=%s",
+    tostring(appid), table.concat(sources, "+"), #items, tostring(data.igdb_id or "none"), tostring(data.ss_id or "none"), tostring(data.vndb_id or "none")))
   return part("ok", data, { source = table.concat(sources, "+") })
 end
 

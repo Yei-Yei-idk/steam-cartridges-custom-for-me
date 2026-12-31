@@ -1,10 +1,14 @@
 import { call } from "../ports/transport";
+import { parseInstalledMemo, rememberInstalled, type InstalledMemo, type InstalledMemoEntry } from "../settings/game-editor/store-link";
 
 /** Calls nobody waits for: the host runs one call at a time, so a page the user opens goes first only when these are queued, not running. */
 const BACKGROUND_CALLS = new Set(["StoreLogReport", "StoreGameData", "StoreLogLine"]);
 
+/** Small disk reads an open page waits for (Properties > Cartridge): before anything else that is queued. */
+const VIEW_CALLS = new Set(["StoreShortcutLink"]);
+
 async function rawCall<R>(name: string, payload: object): Promise<R> {
-  return call<R>(name, payload as Record<string, unknown>, BACKGROUND_CALLS.has(name) ? { lane: "background" } : {});
+  return call<R>(name, payload as Record<string, unknown>, BACKGROUND_CALLS.has(name) ? { lane: "background" } : VIEW_CALLS.has(name) ? { lane: "view" } : {});
 }
 
 const failedCalls = new Set<string>();
@@ -39,6 +43,28 @@ async function callBackendOnce<R>(name: string, payload: object = {}): Promise<R
     }
     throw err;
   }
+}
+
+/**
+ * The last installed-games list each store answered, kept for when the backend is too busy to answer (Mohamed Hany's log,
+ * 2026-12-18: an hour of 45 s waits; the Link window said "check your connection" for a list read from this PC). In memory, and
+ * in localStorage so it is there after a Steam restart too. Keys and titles only.
+ */
+const INSTALLED_MEMO_KEY = "steam-cartridges.installed-memo";
+let installedMemo: InstalledMemo | undefined;
+
+function memo(): InstalledMemo {
+    if (!installedMemo) {
+        try { installedMemo = parseInstalledMemo(globalThis.localStorage?.getItem(INSTALLED_MEMO_KEY)); } catch { installedMemo = {}; }
+    }
+    return installedMemo;
+}
+
+function remember(res: unknown, asked: string[]): void {
+    const next = rememberInstalled(memo(), res, Date.now(), asked);
+    if (next === installedMemo) return;
+    installedMemo = next;
+    try { globalThis.localStorage?.setItem(INSTALLED_MEMO_KEY, JSON.stringify(next)); } catch { /* storage full or refused: memory still has it */ }
 }
 
 /** An installed Epic or Xbox game (backend store_service.installed_games). */
@@ -95,9 +121,11 @@ export const backend = {
   storeIconCache: (appid: number) => callBackend<{ entries: Record<string, string> }>("StoreIconCache", { appid }),
   storeIconCachePut: (appid: number, entries: Record<string, string>) => callBackend<{ kept: number; entries?: Record<string, string> }>("StoreIconCachePut", { appid, entries }),
   storeLogLine: (level: "info" | "warn" | "error", text: string) => callBackend<{ ok: boolean }>("StoreLogLine", { level, text }),
-  storeLogReport: (settings: Record<string, boolean | number>, full: boolean, part?: "base" | "stores") => callBackend<{ lines: number }>("StoreLogReport", { settings, full, part }),
+  storeLogReport: (settings: Record<string, boolean | number>, full: boolean, part?: "base" | "stores" | `store:${string}`) => callBackend<{ lines: number }>("StoreLogReport", { settings, full, part }),
   /** ADR-0129: the signed-in Xbox account's PC games not installed here, for the Cartridge page's link popup only. */
   storeOwnedXbox: () => callBackend<{ games: { key: string; title: string; inLibraryAs?: string }[]; signedIn: boolean; error?: string }>("StoreOwnedXbox"),
+  /** The last installed-games list one store answered this or an earlier session, or undefined. */
+  lastInstalled: (kind: string): InstalledMemoEntry | undefined => memo()[kind],
   storeInstalledGames: (allowXbox: boolean = true, allowEpic: boolean = false, more: string[] = []) =>
     callBackend<{
       epic: InstalledStoreGame[];
@@ -105,7 +133,10 @@ export const backend = {
       uninstalled?: { epic: Array<{ key: string; appid: number; title: string }>; xbox: Array<{ key: string; appid: number; title: string }> };
       epicLauncher?: boolean;
       epicOn?: boolean;
-    } & Record<string, any>>("StoreInstalledGames", { allowXbox, allowEpic, more }),
+    } & Record<string, any>>("StoreInstalledGames", { allowXbox, allowEpic, more }).then((res) => {
+        remember(res, [...(allowXbox ? ["xbox"] : []), ...(allowEpic ? ["epic"] : []), ...more]);
+        return res;
+      }),
   /** ADR-0109: the shortcuts auto-add made for one store that are still in the library. */
   storeAddedShortcuts: (kind: string) => callBackend<{ shortcuts: { appid: number; title: string }[] }>("StoreAddedShortcuts", { kind }),
   xboxSignInStart: () => callBackend<{ ok: boolean; user_code: string; verification_uri: string; device_code: string; interval: number; expires_in: number }>("XboxSignInStart"),

@@ -432,7 +432,7 @@ function M.installed_games(ctx)
   end
   for _, id in ipairs(type(ctx.more) == "table" and ctx.more or {}) do
     if more.adapters[id] then
-      local games_m, read_ok = more.scan(id)
+      local games_m, read_ok = more.scan(id, { fresh = true, entries = id == "ea" and all_entries() or nil })
       if read_ok == nil then read_ok = #games_m > 0 end -- an injected scan that does not say: only a non-empty list is a read
       if not read_ok then unread_more[#unread_more + 1] = id end
       local present_m, by_appid = {}, {}
@@ -941,12 +941,22 @@ end
 function M.log_report(settings, full, part)
   local n = 0
   local function say(s) n = n + 1 logger:info("[report] " .. s) end
+  if full ~= false and type(part) == "string" and part:sub(1, 6) == "store:" then
+    -- One store scan per call (ADR-0060 / Issue #16): keeps each background call short so view-lane EnsureFresh can interleave.
+    local id = part:sub(7)
+    local more = M.deps.more_local or require("store_more_local")
+    local c = 0
+    pcall(function() c = #more.scan(id, id == "ea" and { entries = all_entries() } or nil) end)
+    say(string.format("store %s installed=%d", id, c))
+    if id == "ea" then pcall(function() (M.deps.ea_local or require("store_ea_local")).scan() end) end
+    return n
+  end
   if full ~= false and part == "stores" then
     -- the per-store scans, sent a minute after start (they read every launcher's files)
     local more = M.deps.more_local or require("store_more_local")
     for _, id in ipairs(more.IDS) do
       local c = 0
-      pcall(function() c = #more.scan(id) end)
+      pcall(function() c = #more.scan(id, id == "ea" and { entries = all_entries() } or nil) end)
       say(string.format("store %s installed=%d", id, c))
     end
     pcall(function() (M.deps.ea_local or require("store_ea_local")).scan() end)
@@ -967,7 +977,7 @@ function M.log_report(settings, full, part)
       local more = M.deps.more_local or require("store_more_local")
       for _, id in ipairs(more.IDS) do
         local c = 0
-        pcall(function() c = #more.scan(id) end)
+        pcall(function() c = #more.scan(id, id == "ea" and { entries = all_entries() } or nil) end)
         say(string.format("store %s installed=%d", id, c))
       end
       pcall(function() (M.deps.ea_local or require("store_ea_local")).scan() end)
@@ -1029,7 +1039,7 @@ function M.ea_achievements(appid)
   local more = M.deps.more_local or require("store_more_local")
   local e = entry_of(appid)
   if not e then return { reason = "no shortcut" } end
-  local g = M.more_match("ea", e, more.scan("ea"))
+  local g = M.more_match("ea", e, more.scan("ea", { entries = all_entries() }))
   if not g then return { reason = "not an EA game" } end
   local exo = M.deps.exophase_web or require("exophase_web")
   if not exo.status().configured then return { reason = "exophase not configured" } end
@@ -1056,7 +1066,7 @@ end
 function M.more_shortcuts(id)
   local more = M.deps.more_local or require("store_more_local")
   if not more.adapters[id] then return {} end
-  local games = more.scan(id)
+  local games = more.scan(id, id == "ea" and { entries = all_entries() } or nil)
   local out = {}
   if #games == 0 then return out end
   for _, e in ipairs(all_entries()) do
@@ -1101,7 +1111,7 @@ function M.store_running(appid)
   local more = M.deps.more_local or require("store_more_local")
   for _, id in ipairs(more.IDS) do
     local ok, hit = pcall(function()
-      local games = more.scan(id)
+      local games = more.scan(id, id == "ea" and { entries = all_entries() } or nil)
       return #games > 0 and more.adapters[id].match(entry, games)
     end)
     if ok and hit then return { store = true, kind = id } end
@@ -1125,7 +1135,7 @@ function M.match_entry(entry)
   local more = M.deps.more_local or require("store_more_local")
   for _, id in ipairs(more.IDS) do
     local ok, hit, via = pcall(function()
-      local games = more.scan(id)
+      local games = more.scan(id, id == "ea" and { entries = all_entries() } or nil)
       if #games == 0 then return nil end
       return M.more_match(id, entry, games)
     end)

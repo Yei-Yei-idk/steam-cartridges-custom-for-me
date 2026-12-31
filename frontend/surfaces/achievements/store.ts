@@ -7,7 +7,8 @@ import type { SurfaceDeps } from "../../kernel/surface";
 import type { SteamAppAchievements } from "../../steam/achievement-types";
 import { buildAchievementProgress, buildAchievementQueries, buildSteamAchievements, getAchievementsAction, passFullIconUrls, SCHEMA_QUERY_KEYS, withLocalAchievements } from "./core";
 import { onPinGivenUp, pinQueryData } from "../../steam/query-client";
-import { resolveSingleton } from "../../steam/modules";
+import { foundOr, resolveClass, resolveSingleton } from "../../steam/modules";
+import { declarePart } from "../../steam/parts";
 import { achievementIcon, steamIconUrl } from "../../steam/achievement-icon";
 import { greyIconOf, greyStats, whenGreyReady } from "../../steam/grey-icon";
 import { progressUnchanged } from "./core";
@@ -61,15 +62,24 @@ interface AchievementsFullStore {
 
 let cachedFullStore: AchievementsFullStore | undefined;
 
-function resolveAchievementsFullStore(): AchievementsFullStore | undefined {
-    if (cachedFullStore) return cachedFullStore;
-    cachedFullStore = resolveSingleton<AchievementsFullStore>("AchievementsFullStore", [
-        "GetMyAchievements",
-        "GetGlobalAchievements",
-        "LoadMyAchievements",
-    ]);
-    return cachedFullStore;
+const FULL_STORE_METHODS = ["GetMyAchievements", "GetGlobalAchievements", "LoadMyAchievements"];
+
+/** The store's prototype, which carries every hook. A Vite build exports the class but not the store: the hooks then learn the store
+ *  from `this`, on the first question Steam asks it (nothing is fed before: nothing reads it before). */
+function fullStoreProto(): any {
+    if (cachedFullStore) return Object.getPrototypeOf(cachedFullStore);
+    const cls = resolveClass<{ prototype: object }>("AchievementsFullStore", FULL_STORE_METHODS);
+    if (cls) return cls.prototype;
+    cachedFullStore = resolveSingleton<AchievementsFullStore>("AchievementsFullStore instance", FULL_STORE_METHODS);
+    return cachedFullStore && Object.getPrototypeOf(cachedFullStore);
 }
+
+function noteFullStore(self: unknown): void {
+    // MobX wraps the map: asked for its method, not its class.
+    if (!cachedFullStore && typeof (self as AchievementsFullStore | undefined)?.m_mapMyAchievements?.set === "function") cachedFullStore = self as AchievementsFullStore;
+}
+
+declarePart("achievements-store", "Achievements pages", () => foundOr(fullStoreProto(), "AchievementsFullStore"));
 
 /**
  * Feeds Steam's full achievements singleton store (module 32179 / p6)
@@ -80,7 +90,7 @@ export function feedAchievementsFullStore(
     shortcutAppId: number,
     achievements: SteamAppAchievements,
 ): void {
-    const store = resolveAchievementsFullStore();
+    const store = cachedFullStore;
     if (!store) return;
 
     const achieved: Record<string, any> = {};
@@ -154,15 +164,13 @@ export function feedAchievementsFullStore(
 export function ensureAchievementsFullStoreHooked(): boolean {
     if (fullStoreHooked) return true;
 
-    const store = resolveAchievementsFullStore();
-    if (!store) return false;
-
-    const proto = Object.getPrototypeOf(store);
+    const proto = fullStoreProto();
     if (!proto) return false;
 
     const origLoadMy = proto.LoadMyAchievements;
     if (typeof origLoadMy === "function") {
         proto.LoadMyAchievements = async function (appId: number) {
+            noteFullStore(this);
             const rawId = appId >>> 0;
             if (isShortcutAppId(rawId)) {
                 const local = achievementsMap.get(rawId) || achievementsMap.get(appId);
@@ -180,6 +188,7 @@ export function ensureAchievementsFullStoreHooked(): boolean {
     const origGetMy = proto.GetMyAchievements;
     if (typeof origGetMy === "function") {
         proto.GetMyAchievements = function (appId: number) {
+            noteFullStore(this);
             const rawId = appId >>> 0;
             if (isShortcutAppId(rawId)) {
                 const local = achievementsMap.get(rawId) || achievementsMap.get(appId);
@@ -194,6 +203,7 @@ export function ensureAchievementsFullStoreHooked(): boolean {
     const origGetGlobal = proto.GetGlobalAchievements;
     if (typeof origGetGlobal === "function") {
         proto.GetGlobalAchievements = function (appId: number) {
+            noteFullStore(this);
             const rawId = appId >>> 0;
             if (isShortcutAppId(rawId)) {
                 const local = achievementsMap.get(rawId) || achievementsMap.get(appId);
@@ -488,7 +498,7 @@ export function setShortcutAchievements(
 /** Per shortcut and achievement: the last grey picture a locked achievement showed (see updateShortcutState). */
 const lockedShown = new Map<number, Map<string, string>>();
 /** The last state given per shortcut: the list is built again when a grey picture becomes ready. */
-const lastState = new Map<number, { nativeAppId: number; schema: AchievementSchemaRecord | undefined; unlocks: Record<string, AchievementUnlockRecord> }>();
+const lastState = new Map<number, { nativeAppId: number; schema: AchievementSchemaRecord | undefined; unlocks: Record<string, AchievementUnlockRecord>; disabledGroups?: readonly number[] }>();
 /** Which shortcuts wait for which grey picture: a ready picture rebuilds only those (0.7.6; it used to rebuild every game). */
 const waitingOn = new Map<string, Set<number>>();
 let gamesRebuilt = 0;
@@ -502,7 +512,7 @@ const rebuild = (urls: Set<string>) => {
         const st = lastState.get(id);
         if (!st) continue;
         gamesRebuilt++;
-        updateShortcutState(id, st.nativeAppId, st.schema, st.unlocks);
+        updateShortcutState(id, st.nativeAppId, st.schema, st.unlocks, st.disabledGroups);
     }
     greySensor();
 };
@@ -546,6 +556,7 @@ export function updateShortcutState(
     nativeAppId: number,
     schema: AchievementSchemaRecord | undefined,
     unlocks: Record<string, AchievementUnlockRecord> = {},
+    disabledGroups?: readonly number[],
 ): SteamAppAchievements | null {
     const rawId = shortcutAppId >>> 0;
     if (schema) {
@@ -581,10 +592,21 @@ export function updateShortcutState(
         const made = achievementIcon(grey, rawId);
         if (id) shown.set(id, made);
         return made;
-    });
-    lastState.set(rawId, { nativeAppId, schema, unlocks });
+    }, disabledGroups);
+    lastState.set(rawId, { nativeAppId, schema, unlocks, disabledGroups });
     if (built) {
         setShortcutAchievements(rawId, built);
+    } else if (achievementsMap.has(rawId)) {
+        // Every set was disabled by the user: publish an empty achievements object so Steam hides the section immediately.
+        setShortcutAchievements(rawId, {
+            nTotal: 0,
+            nAchieved: 0,
+            vecHighlight: [],
+            vecAchieved: [],
+            vecUnachieved: [],
+            vecAchievedHidden: [],
+            vecHidden: [],
+        });
     }
     return built;
 }

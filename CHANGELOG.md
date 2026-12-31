@@ -9,8 +9,163 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 
 ### Fork changes
 
-- IGDB links accept numeric IDs, game slugs and game URLs. Refreshes use the resolved numeric ID.
-- While Steam is open, local achievement packs are also checked every 15 seconds outside detected game sessions.
+- Updated the fork's source baseline to 0.8.9.6-beta while keeping the local IGDB and achievement-pack changes.
+- Paste IGDB game URLs or slugs alongside the existing title and numeric ID searches. Links use the resolved numeric ID.
+- Check incomplete local achievement packs every 15 seconds while Steam is open outside tracked game sessions.
+
+## [0.8.9.6-beta] - 2026-12-29
+
+### Added
+
+- **Toggle individual achievement sets on or off per game.** In Properties › Cartridge (and the Game Data editor), when
+  a game has multiple achievement sets (such as RetroAchievements subsets, Steam DLC sets, or PS3/PS4 DLC trophy sets),
+  the Achievements card now lists each detected set with its achievement count and a toggle to disable or re-enable it.
+  Disabled sets are persisted per shortcut (`disabled_groups` in `achievements.json`), hidden immediately from the app
+  page, full Achievements view, progress bar, and Overlay, and preserved across achievement refreshes.
+- **More modern platforms in Library Setup (#15).** Added PlayStation 5 (IGDB 167), Xbox One (IGDB 49), Xbox Series X|S
+  (IGDB 169), and Switch 2 (IGDB 508) to the platform list and tag matching so console ports and modern titles can be
+  selected manually when linking a game.
+
+### Fixed
+
+- **Playtime no longer flickers or disagrees between Desktop and Big Picture Mode.**
+  - Hooked `appDetailsStore.GetAppDetails` with a non-mutating playtime proxy (`nPlaytimeForever`,
+    `nPlaytimeLastTwoWeeks`, `rtLastTimePlayed`) and MobX change notifications (`notifyPlaytimeDetailsChanged`) so Big
+    Picture Mode's App Details page and every `useAppDetails` consumer show the exact same tracked playtime as Desktop's
+    PlayBar and Big Picture Home.
+  - Removed the `this.props = { ... }` overwrite inside `PlayBar.prototype.render` (which froze stale playtime proxies
+    onto `_nsga_raw_props` and double-wrapped them on later renders), and unwrapped prior playtime proxies in
+    `withPlaytime`.
+  - Normalized signed vs. unsigned 32-bit shortcut appids across `app/playtime.ts`, `playbar.ts`, and
+    `library-home/grid.ts`, preserved loaded playtime totals on transient `undefined` reloads, and also hooked
+    `appStore.OnAppOverviewChange` so overview refreshes on Desktop ↔ Big Picture switches keep tracked playtime without
+    flickering back to `0`.
+- **No unhandled rejections when `EnsureFresh` times out during startup (#16).** Frontend callers (`identity`, `metadata`,
+  `achievements`, `artwork`, `media`, `ingest`, and `view`) now catch RPC transport timeouts cleanly instead of leaking
+  unhandled rejections, preserving cached disk data on `noNetwork` reads. Background startup store-report scans also run
+  one store per call (`store:<id>`) so view-lane `EnsureFresh` calls can interleave between stores.
+- **Broader PCSX2, RetroArch, and shadPS4 detection (#17).**
+  - **RetroArch:** now checks Steam installations (including secondary `libraryfolders.vdf` libraries), Windows installer
+    roots (`<SystemDrive>/RetroArch-Win64`, `RetroArch-Win32`, `RetroArch`), `%LOCALAPPDATA%/RetroArch`, `Program Files`,
+    `Downloads`, and sibling folders of other detected emulators.
+  - **PCSX2:** now recognizes `pcsx2-qt.exe`, `pcsx2-qtx64-avx2.exe`, `pcsx2.exe`, and `portable.ini`, checks
+    `OneDrive/Documents/PCSX2/inis/PCSX2.ini` (and fixes a Lua table hole that skipped `Documents`/`AppData` when no PCSX2
+    shortcut existed yet), and scans `Program Files`, `LocalAppData/Programs`, `Downloads`, and sibling emulator folders.
+  - **shadPS4 (and RPCS3):** trophy directory checks now use `dir_exists` instead of `file_exists`, shadPS4 also checks
+    `config.toml`, `user/config.toml`, and `<user>/trophy` under `%APPDATA%/shadPS4` / `%LOCALAPPDATA%/shadPS4` / Linux
+    data roots, and both are discovered in sibling folders of other detected emulators. Added a privacy-safe
+    `[retroachievements] emulator status:` sensor log line.
+
+## [0.8.9.2-beta] - 2026-12-20
+
+### Fixed
+
+- **Play bar keeps tracked playtime after Steam refreshes game details.** The play bar props proxy now returns the tracked
+  playtime for `details`, preventing MobX instance re-renders from falling back to Steam's own playtime count. Thanks to
+  [@ajsem1337](https://github.com/ajsem1337) (#13).
+- **Achievement unlock detection reads `unlocked_at` timestamps.** JSON unlock files that store unlock times under
+  `"unlocked_at"` now preserve their real unlock timestamps instead of stamping when first seen. Thanks to
+  [@ajsem1337](https://github.com/ajsem1337) (#13).
+
+## [0.8.9.1-debug] - 2026-12-18
+
+### Fixed
+
+- **Fixed a multi-minute backend stall during Library Scan on large libraries.** Store scans for GOG, Ubisoft Connect,
+  Battle.net, and EA app are now cached for 60 seconds during a scan instead of re-running for every shortcut, preventing
+  "The link could not be saved." RPC timeouts when saving a store link while a scan is running.
+- **Clearer error when saving a store link times out.** If the backend is busy when you click Confirm, the Link window now
+  says Steam Cartridges is busy instead of "The link could not be saved."
+
+## [0.8.9-beta] - 2026-12-18
+
+### Fixed
+
+- **More installed EA app games are found and launchable.** Detection now checks 64-bit EA/PopCap registry keys, EA's
+  `__Installer\Cleanup.exe` uninstall entries (even when `InstallLocation` is blank or the publisher is PopCap/EA Sports),
+  and existing shortcuts whose folder contains `__Installer\installerdata.xml`. Launcher paths that reference a missing
+  registry key now fall back across 32/64-bit views and to the game's install folder instead of being skipped as `no-launcher`.
+- **Clearer Link EA App / local-store search feedback.** Searching a local store with no title match now tells you how many
+  installed games were found on your PC (and that leaving the box empty lists them all), and linking a store without its own
+  Game Info catalog (EA app, Battle.net, GOG, Ubisoft Connect) no longer promises Game Info from that store.
+- **Richer privacy-safe EA diagnostic logging.** `[store:ea]` now logs per-source discovery counts (`uninstall`, `reg32`,
+  `reg64`, `shortcut`), launcher resolution method (`reg`, `reg-alt-view`, `root-fallback`, `shortcut-exe`), and
+  `%ProgramData%\EA Desktop\InstallData` file counts/extensions (no paths or names).
+
+## [0.8.8-beta] - 2026-12-18
+
+### Removed
+
+- **Exophase is turned off.** Exophase's website now blocks automated requests, so the plugin no longer asks it for anything:
+  the Exophase achievement source, its sign-in, the Exophase choice when linking a game's achievements, and trophy rarity from
+  Exophase are hidden. Achievement lists you already linked from Exophase stay and keep showing. EA and Battle.net games have no
+  achievements for now, since Exophase was their only source. It can come back if Exophase offers a way in (ADR-0137).
+
+### Fixed
+
+- **Linking an EA, GOG, Ubisoft, Battle.net or Xbox game no longer fails with "check your connection".** That list is read from
+  your PC, never from the store, and on some PCs reading Windows' list of installed programs took 6 to 8 seconds of the plugin's
+  time on every scan, so other requests piled up behind it. The plugin now reads the registry directly (milliseconds instead of
+  seconds). When it is still busy, the Link window shows the games found on the last read, with a note saying so. A timeout now says the
+  plugin is busy, not that your connection is down. Game names keep characters such as ™ and ®.
+- **A slow read no longer makes installed games look uninstalled.** A list cut off before it finished is not used; the last
+  complete one is kept until the next read finishes.
+- **The log names any request that holds the plugin for 3 seconds or more** (`[rpc] <name>: slow, held the backend ... ms`), so
+  a report of a stall shows its cause.
+
+## [0.8.7-beta] - 2026-12-16
+
+### Added
+
+- **VNDB (Visual Novel Database) integration via keyless Kana API v2.** Adds VNDB as an opt-in Game Info, artwork fallback, and SFW Community Content source (`vndbEnabled`, off by default, no API key required). Automatic lookups in metadata resolution and Library Setup are deterministically gated by local PC Visual Novel engine/runtime markers (Ren'Py, KiriKiri, NScripter/ONScripter, RealLive/SiglusEngine, BGI/Ethornell, CatSystem2, Artemis, Yu-Ris, Nitroplus, MAGES./5pb., TyranoScript, AdvHD, QLIE, Majiro, LiveMaker) or an existing `"Visual Novel"` genre, preventing false matches or wasted requests on non-VN games. Any game that is not auto-detected (including emulated console VNs or Unity VNs) can be linked manually by title, VNDB ID (`v2002`), or URL in **Properties › Cartridge › Game data source › VNDB** and **Manual Edit**. Inspired by [@h0idp](https://github.com/h0idp) (#12).
+
+### Fixed
+
+- **Works with the new Steam client (build 1797451042, December 2026).** Steam rebuilt its interface with another bundler, which
+  switched off: the Steam links, friends, community and news sections on a linked game's page, screenshot and clip cards in the
+  Activity feed, the achievement pop-up, the achievements button in the in-game overlay, the achievements page hooks, the size of
+  the plugin's own windows, and small layout fixes. They work with the new client and the previous one. Needs Millennium 3.7 or newer
+  on the new client.
+- **Properties › Cartridge no longer stays on "Loading..." forever.** The page now opens from what is already on your PC, within
+  about half a second even when the plugin is busy, and fills in by itself when the rest is read. Looking a game up online happens
+  afterwards, in the background, and never replaces what you typed meanwhile.
+- **One request that never gets an answer no longer blocks everything after it.** It is given up after 45 seconds, the rest goes on,
+  and the log names it (`[rpc] ... no answer in 45 s`).
+- **A Steam update can no longer stall the plugin's start.** When a new Steam build renamed something the plugin waits for, the start
+  never finished and nothing on a game's page worked. The wait now ends after 30 seconds, a part that fails is skipped alone, and the
+  rest goes on.
+- **A Steam update that breaks a feature leaves Steam alone.** A part of the plugin that keeps failing, or that becomes slow enough to
+  make Steam lag, is switched off until Steam restarts; a screenshot or clip card that can no longer be drawn becomes a plain picture;
+  and if the plugin hangs on its first start after a Steam update, the next start is in safe mode.
+- **The log says what does not work and why.** After a Steam update it names the old and the new build, each part that was not found
+  with the reason, the feature that is off because of it, and where a start that did not finish was waiting.
+- **Saving or linking on the Cartridge page finishes sooner.** The achievements are asked for again behind the page instead of holding
+  its buttons.
+
+## [0.8.6-beta] - 2026-12-15
+
+### Fixed
+
+- **Big Picture Home & Desktop Library playtime for non-Steam games.** Non-Steam shortcuts with recorded playtime no longer show
+  **"Not played"** in Big Picture Mode's Home "Recent Games" carousel, Desktop Library Home / hover cards, Library Grid
+  sort/group by Hours Played, or Achievements page headers. Steam Cartridges now reads Steam's `localconfig.vdf` shortcut
+  playtime (`Playtime` and `Playtime2wks`) at startup so unvisited shortcuts show their playtime right away (even when Track
+  Playtime is off), and updates Steam's library overview live after play sessions, checkpoints, and manual edits in
+  Properties › Cartridge.
+- **IGDB and ScreenScraper community content after linking a game by hand.** Manually linking a game in Properties › Cartridge
+  (IGDB, ScreenScraper, Steam Store, or Achievements) now marks the game as validated in Library Setup and immediately refreshes
+  Community Content. Games that were already linked by hand (even if previously skipped in Library Setup) now fetch community
+  media automatically on open, fall back to stored `igdb_id`/`ss_id` links on disk when missing from the request context, use
+  ScreenScraper's ID lookup first for manually linked games, and invalidate cached media right away when the linked game changes.
+- **Link a game to IGDB by its title.** The IGDB window in Properties › Cartridge now takes a title as well as an id, and lists the
+  games found with their year and platforms so you can pick the right one; nothing is saved until you confirm. A number that is also
+  a title (*1942*) finds both. Thanks to [@Phalk](https://github.com/Phalk) (#11).
+- **Community Content stuck loading.** The loading placeholder now ends after 20 seconds instead of 2 minutes, pictures and videos
+  that arrive later still appear without reopening the page, a game not confirmed in Library Setup no longer shows a placeholder for
+  content that will not be fetched, and a slow ScreenScraper title search stops early and is tried again later. Thanks to
+  [@Phalk](https://github.com/Phalk) (#11).
+- **Quit check error when `pack_watcher` is absent.** Guarded `CheckUnlocks`'s optional `pack_watcher` cleanup so quitting a game
+  without a watcher module no longer logs an RPC error.
 
 ## [0.8.5-beta] - 2026-12-09
 

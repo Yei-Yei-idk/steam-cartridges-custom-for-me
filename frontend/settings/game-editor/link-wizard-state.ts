@@ -47,11 +47,41 @@ function ownedName(appid: number): string | undefined {
     }
 }
 
+/** An IGDB search result (ports/backend IgdbCandidate, repeated here to keep this file import-free). */
+export interface IgdbGame {
+    igdb_id: number;
+    name: string;
+    year?: number;
+    platforms?: unknown;
+}
+
+/** One IGDB title search result as a popup choice: the year and platforms tell same-named games apart. */
+export function igdbChoice(c: IgdbGame): LinkChoice {
+    const platforms = Array.isArray(c.platforms) ? c.platforms.join(", ") : "";
+    return { key: String(c.igdb_id), label: c.name, details: [c.year, platforms, `IGDB #${c.igdb_id}`].filter(Boolean).join(" · ") };
+}
+
+/** A VNDB search result (ports/backend VndbCandidate, repeated here to keep this file import-free). */
+export interface VndbGame {
+    vndb_id: number;
+    name: string;
+    year?: number;
+    platforms?: unknown;
+}
+
+/** One VNDB title search result as a popup choice: the year and platforms tell entries apart. */
+export function vndbChoice(c: VndbGame): LinkChoice {
+    const platforms = Array.isArray(c.platforms) ? c.platforms.join(", ") : "";
+    return { key: String(c.vndb_id), label: c.name, details: [c.year, platforms, `VNDB v${c.vndb_id}`].filter(Boolean).join(" · ") };
+}
+
 export interface LinkSource {
     id: string; // "steam" | "igdb" | "screenscraper" | "ra" | "pack" | "none"
     name: string;
     fields: { label: string; description: string; placeholder?: string }[];
     parse(values: string[]): string | undefined;
+    /** Its search reads this PC only (a store's installed games): a timeout is the plugin being busy, not the connection. */
+    local?: boolean;
     find(query: string): Promise<{ choices: LinkChoice[]; error?: string; note?: string }>;
     save(choice: LinkChoice): Promise<{ message?: string; error?: string }>;
 }
@@ -105,9 +135,13 @@ export function hashLine(status: string | undefined): string | undefined {
     return HASH_LINES[status];
 }
 
-/** Human-readable timeout message for `ms` (30 s for search/preview, 60 s for save). */
-export function timeoutText(ms: number): string {
+/**
+ * Human-readable timeout message for `ms` (30 s for search/preview, 60 s for save). `local`: the source reads this PC only, so
+ * the connection is not the cause (testers read "check your connection" as "the EA app is down", 2026-12-18).
+ */
+export function timeoutText(ms: number, local = false): string {
     const secs = Math.round(ms / 1000);
+    if (local) return `Steam Cartridges did not answer in ${secs} s: it is busy with other work (this list is read from this PC, not online). Press Retry in a moment`;
     return `did not answer in ${secs} s; check your connection and press Retry`;
 }
 
@@ -139,6 +173,17 @@ export function igdbReference(input: string): number | string | undefined {
     return /^[a-z0-9][a-z0-9_-]*$/.test(slug) ? `slug:${slug}` : undefined;
 }
 
+/** Keep title search for ambiguous inputs such as "1942" and "Half-Life". */
+export function isExplicitIgdbReference(input: string): boolean {
+    return /^(?:https?:\/\/|(?:www\.|api\.)?igdb\.com\/|slug:|igdb(?:\s+game)?(?:\s+id)?\s*[:#])/i.test(input);
+}
+
+export function igdbQuery(input: string): string | undefined {
+    const t = input.trim();
+    if (isExplicitIgdbReference(t) || /^\d+$/.test(t)) return igdbReference(t) !== undefined ? t : undefined;
+    return t.length >= 2 ? t : undefined;
+}
+
 /** A bare positive integer, or the id in a screenscraper.fr game page address (`gameid=1234`), else undefined. */
 export function ssId(input: string): number | undefined {
     const cleaned = input.trim();
@@ -150,5 +195,23 @@ export function ssId(input: string): number | undefined {
 /** Steam title search requires at least 2 non-whitespace characters. */
 export function steamQuery(input: string): string | undefined {
     const t = input.trim();
+    return t.length >= 2 ? t : undefined;
+}
+
+/** Extract a positive VNDB id from "v2002", "2002", or "https://vndb.org/v2002", else undefined. */
+export function vndbId(input: string): number | undefined {
+    const cleaned = input.trim();
+    const fromUrl = cleaned.match(/vndb\.org\/v(\d+)/i)?.[1];
+    const fromPrefix = cleaned.match(/^v(\d+)$/i)?.[1];
+    const raw = fromUrl ?? fromPrefix ?? (/^\d+$/.test(cleaned) ? cleaned : undefined);
+    if (!raw) return undefined;
+    const n = Number(raw);
+    return Number.isInteger(n) && n > 0 ? n : undefined;
+}
+
+/** A VNDB search or direct id/URL input: accepts any valid VNDB id, or a title of 2+ characters. */
+export function vndbQuery(input: string): string | undefined {
+    const t = input.trim();
+    if (vndbId(t) !== undefined) return t;
     return t.length >= 2 ? t : undefined;
 }
